@@ -1,0 +1,471 @@
+﻿@using ASPDOTNET.Models
+@model IEnumerable<ASPDOTNET.Models.HomeContent>
+
+@{
+    ViewData["Title"] = "Home Content Management";
+
+    var contents = Model?.ToList() ?? new List<HomeContent>();
+
+    var leftItems = contents
+        .Where(x => string.Equals(x.Layout, HomeContentLayout.Left, StringComparison.OrdinalIgnoreCase))
+        .OrderBy(x => x.DisplayOrder)
+        .ThenBy(x => x.Id)
+        .ToList();
+
+    var middleItems = contents
+        .Where(x => string.Equals(x.Layout, HomeContentLayout.Middle, StringComparison.OrdinalIgnoreCase))
+        .OrderBy(x => x.DisplayOrder)
+        .ThenBy(x => x.Id)
+        .ToList();
+
+    var rightItems = contents
+        .Where(x => string.Equals(x.Layout, HomeContentLayout.Right, StringComparison.OrdinalIgnoreCase))
+        .OrderBy(x => x.DisplayOrder)
+        .ThenBy(x => x.Id)
+        .ToList();
+}
+
+<style>
+    .management-page {
+        padding: 30px 0 45px;
+    }
+
+    .management-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 15px;
+        flex-wrap: wrap;
+        margin-bottom: 25px;
+    }
+
+        .management-header h1 {
+            font-size: 28px;
+            font-weight: 800;
+            margin: 0 0 6px;
+        }
+
+        .management-header p {
+            color: var(--bs-secondary-color);
+            margin: 0;
+        }
+
+    .management-instructions {
+        padding: 14px 18px;
+        border: 1px solid var(--bs-border-color);
+        border-radius: 12px;
+        background: var(--bs-tertiary-bg);
+        margin-bottom: 22px;
+    }
+
+    .management-panels {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 18px;
+        align-items: start;
+    }
+
+    .management-panel {
+        min-width: 0;
+        background: var(--bs-body-bg);
+        border: 1px solid var(--bs-border-color);
+        border-radius: 16px;
+        padding: 16px;
+        box-shadow: 0 8px 25px rgba(0,0,0,.04);
+    }
+
+    .panel-heading {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 15px;
+    }
+
+        .panel-heading h2 {
+            font-size: 16px;
+            font-weight: 800;
+            margin: 0;
+        }
+
+    .panel-count {
+        padding: 4px 9px;
+        border-radius: 20px;
+        background: var(--bs-tertiary-bg);
+        font-size: 12px;
+        font-weight: 800;
+    }
+
+    .drop-zone {
+        min-height: 190px;
+        display: flex;
+        flex-direction: column;
+        gap: 11px;
+        padding: 10px;
+        border: 2px dashed var(--bs-border-color);
+        border-radius: 12px;
+        transition: background .2s, border-color .2s;
+    }
+
+        .drop-zone.drag-over {
+            background: var(--bs-tertiary-bg);
+            border-color: var(--bs-primary);
+        }
+
+    .content-item {
+        padding: 13px;
+        border: 1px solid var(--bs-border-color);
+        border-radius: 11px;
+        background: var(--bs-body-bg);
+        cursor: grab;
+        transition: box-shadow .2s, opacity .2s;
+    }
+
+        .content-item:active {
+            cursor: grabbing;
+        }
+
+        .content-item.dragging {
+            opacity: .4;
+        }
+
+    .content-item-title {
+        font-size: 14px;
+        font-weight: 750;
+        overflow-wrap: anywhere;
+        margin: 8px 0 5px;
+    }
+
+    .content-item-category {
+        color: var(--bs-secondary-color);
+        font-size: 12px;
+    }
+
+    .item-top {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+    }
+
+    .status-badge {
+        display: inline-block;
+        padding: 4px 8px;
+        border-radius: 20px;
+        font-size: 10px;
+        font-weight: 800;
+    }
+
+    .published {
+        background: #d9f7e5;
+        color: #176b3a;
+    }
+
+    .draft {
+        background: #fff0d5;
+        color: #946200;
+    }
+
+    .item-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 11px;
+        cursor: default;
+    }
+
+        .item-actions form {
+            margin: 0;
+        }
+
+        .item-actions .btn {
+            font-size: 11px;
+            padding: 4px 8px;
+        }
+
+    .empty-panel {
+        padding: 35px 8px;
+        text-align: center;
+        color: var(--bs-secondary-color);
+        font-size: 13px;
+        pointer-events: none;
+    }
+
+    .save-status {
+        margin-top: 18px;
+        min-height: 24px;
+        font-size: 13px;
+        font-weight: 650;
+    }
+
+    @@media (max-width: 991px) {
+        .management-panels {
+            grid-template-columns: 1fr;
+        }
+    }
+
+    @@media (max-width: 575px) {
+        .management-panel {
+            padding: 12px;
+        }
+
+        .management-header h1 {
+            font-size: 23px;
+        }
+    }
+</style>
+
+<div class="container management-page">
+
+    <div class="management-header">
+        <div>
+            <h1>Home Content Management</h1>
+            <p>Manage and arrange homepage content using drag and drop.</p>
+        </div>
+
+        <a asp-controller="AdminHomeContent"
+           asp-action="Create"
+           class="btn btn-primary">
+            + Add New Content
+        </a>
+    </div>
+
+    @if (TempData["Success"] != null)
+    {
+        <div class="alert alert-success alert-dismissible fade show">
+            @TempData["Success"]
+            <button type="button"
+                    class="btn-close"
+                    data-bs-dismiss="alert">
+            </button>
+        </div>
+    }
+
+    <div class="management-instructions">
+        <strong>How to arrange content:</strong>
+        Drag any content card into another panel to change its placement.
+        Drag cards up or down to change their order. Changes are saved automatically.
+    </div>
+
+    <form id="layoutAntiForgeryForm">
+        @Html.AntiForgeryToken()
+    </form>
+
+    <div class="management-panels"
+         id="managementPanels"
+         data-save-url="@Url.Action("SaveLayoutOrder", "AdminHomeContent")">
+
+        <!-- LEFT PANEL -->
+        <section class="management-panel">
+            <div class="panel-heading">
+                <h2>LEFT - NAVIGATION</h2>
+                <span class="panel-count">@leftItems.Count</span>
+            </div>
+
+            <div class="drop-zone" data-layout="Left">
+                @foreach (var item in leftItems)
+                {
+                    <article class="content-item"
+                             draggable="true"
+                             data-id="@item.Id">
+
+                        <div class="item-top">
+                            <span class="content-item-category">@item.Category</span>
+
+                            @if (item.IsPublished)
+                            {
+                                <span class="status-badge published">PUBLISHED</span>
+                            }
+                            else
+                            {
+                                <span class="status-badge draft">DRAFT</span>
+                            }
+                        </div>
+
+                        <div class="content-item-title">@item.Title</div>
+
+                        <div class="content-item-category">
+                            ID: @item.Id | Order: @item.DisplayOrder
+                        </div>
+
+                        <div class="item-actions">
+                            <a asp-action="Edit"
+                               asp-route-id="@item.Id"
+                               class="btn btn-sm btn-outline-primary">
+                                Edit
+                            </a>
+
+                            <form asp-action="TogglePublish"
+                                  asp-route-id="@item.Id"
+                                  method="post">
+                                @Html.AntiForgeryToken()
+                                <button type="submit" class="btn btn-sm btn-outline-success">
+                                    @(item.IsPublished ? "Unpublish" : "Publish")
+                                </button>
+                            </form>
+
+                            <form asp-action="Delete"
+                                  asp-route-id="@item.Id"
+                                  method="post"
+                                  onsubmit="return confirm('Are you sure you want to delete this content?');">
+                                @Html.AntiForgeryToken()
+                                <button type="submit" class="btn btn-sm btn-outline-danger">
+                                    Delete
+                                </button>
+                            </form>
+                        </div>
+                    </article>
+                }
+
+                @if (!leftItems.Any())
+                {
+                    <div class="empty-panel">Drag content here to add it to Left Navigation.</div>
+                }
+            </div>
+        </section>
+
+        <!-- MIDDLE PANEL -->
+        <section class="management-panel">
+            <div class="panel-heading">
+                <h2>MIDDLE - MAIN CONTENT</h2>
+                <span class="panel-count">@middleItems.Count</span>
+            </div>
+
+            <div class="drop-zone" data-layout="Middle">
+                @foreach (var item in middleItems)
+                {
+                    <article class="content-item"
+                             draggable="true"
+                             data-id="@item.Id">
+
+                        <div class="item-top">
+                            <span class="content-item-category">@item.Category</span>
+
+                            @if (item.IsPublished)
+                            {
+                                <span class="status-badge published">PUBLISHED</span>
+                            }
+                            else
+                            {
+                                <span class="status-badge draft">DRAFT</span>
+                            }
+                        </div>
+
+                        <div class="content-item-title">@item.Title</div>
+
+                        <div class="content-item-category">
+                            ID: @item.Id | Order: @item.DisplayOrder
+                        </div>
+
+                        <div class="item-actions">
+                            <a asp-action="Edit"
+                               asp-route-id="@item.Id"
+                               class="btn btn-sm btn-outline-primary">
+                                Edit
+                            </a>
+
+                            <form asp-action="TogglePublish"
+                                  asp-route-id="@item.Id"
+                                  method="post">
+                                @Html.AntiForgeryToken()
+                                <button type="submit" class="btn btn-sm btn-outline-success">
+                                    @(item.IsPublished ? "Unpublish" : "Publish")
+                                </button>
+                            </form>
+
+                            <form asp-action="Delete"
+                                  asp-route-id="@item.Id"
+                                  method="post"
+                                  onsubmit="return confirm('Are you sure you want to delete this content?');">
+                                @Html.AntiForgeryToken()
+                                <button type="submit" class="btn btn-sm btn-outline-danger">
+                                    Delete
+                                </button>
+                            </form>
+                        </div>
+                    </article>
+                }
+
+                @if (!middleItems.Any())
+                {
+                    <div class="empty-panel">Drag content here to add it to Middle Main Content.</div>
+                }
+            </div>
+        </section>
+
+        <!-- RIGHT PANEL -->
+        <section class="management-panel">
+            <div class="panel-heading">
+                <h2>RIGHT - INFORMATION</h2>
+                <span class="panel-count">@rightItems.Count</span>
+            </div>
+
+            <div class="drop-zone" data-layout="Right">
+                @foreach (var item in rightItems)
+                {
+                    <article class="content-item"
+                             draggable="true"
+                             data-id="@item.Id">
+
+                        <div class="item-top">
+                            <span class="content-item-category">@item.Category</span>
+
+                            @if (item.IsPublished)
+                            {
+                                <span class="status-badge published">PUBLISHED</span>
+                            }
+                            else
+                            {
+                                <span class="status-badge draft">DRAFT</span>
+                            }
+                        </div>
+
+                        <div class="content-item-title">@item.Title</div>
+
+                        <div class="content-item-category">
+                            ID: @item.Id | Order: @item.DisplayOrder
+                        </div>
+
+                        <div class="item-actions">
+                            <a asp-action="Edit"
+                               asp-route-id="@item.Id"
+                               class="btn btn-sm btn-outline-primary">
+                                Edit
+                            </a>
+
+                            <form asp-action="TogglePublish"
+                                  asp-route-id="@item.Id"
+                                  method="post">
+                                @Html.AntiForgeryToken()
+                                <button type="submit" class="btn btn-sm btn-outline-success">
+                                    @(item.IsPublished ? "Unpublish" : "Publish")
+                                </button>
+                            </form>
+
+                            <form asp-action="Delete"
+                                  asp-route-id="@item.Id"
+                                  method="post"
+                                  onsubmit="return confirm('Are you sure you want to delete this content?');">
+                                @Html.AntiForgeryToken()
+                                <button type="submit" class="btn btn-sm btn-outline-danger">
+                                    Delete
+                                </button>
+                            </form>
+                        </div>
+                    </article>
+                }
+
+                @if (!rightItems.Any())
+                {
+                    <div class="empty-panel">Drag content here to add it to Right Information.</div>
+                }
+            </div>
+        </section>
+    </div>
+
+    <div id="saveStatus" class="save-status" aria-live="polite"></div>
+</div>
+
+@section Scripts {
+    <script src="~/js/home-content-management.js" asp-append-version="true"></script>
+}

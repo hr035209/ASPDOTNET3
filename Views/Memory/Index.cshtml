@@ -1,0 +1,1445 @@
+﻿@model ASPDOTNET.Models.MemoryPageVm
+@{
+    ViewData["Title"] = "Memory";
+    bool isAdmin = Model.IsAdmin;
+
+    // the fields of the "Add memory" form (an Admin can rename, hide and add them)
+    string L(string key) => Model.Fields.FirstOrDefault(x => x.BuiltIn && x.Key == key)?.Label ?? key;
+    bool Hide(string key) => Model.Fields.Any(x => x.BuiltIn && x.Key == key && x.Hidden);
+    var customFields = Model.Fields.Where(x => !x.BuiltIn && !x.Hidden).ToList();
+
+    string openAlbum = (ViewData["Album"] as string) ?? "";
+    var albumNames = Model.Albums.Select(a => a.Name).ToList();
+    string[] palette = { "#2563eb", "#16a34a", "#7c3aed", "#0d9488", "#db2777", "#ea580c", "#4f46e5", "#ca8a04" };
+
+    // a memory with no album, or whose album no longer exists, is shown under "Other"
+    bool IsOther(ASPDOTNET.Models.MemoryItem x) => string.IsNullOrWhiteSpace(x.Album) ||
+        !albumNames.Any(a => string.Equals(a, x.Album, StringComparison.OrdinalIgnoreCase));
+    bool hasOther = Model.Items.Any(IsOther);
+
+    // the day the memory was taken (or added)
+    DateTime When(ASPDOTNET.Models.MemoryItem x) => x.TakenOn ?? x.CreatedAt.ToLocalTime();
+
+    int archivedCount = Model.Items.Count(x => x.IsArchived);
+
+    // Makes a typed link usable: adds https:// when it is missing; site paths (/uploads/..) stay as they are.
+    string NormalizeLink(string? url)
+    {
+        url = (url ?? "").Trim().Trim('"', '\'');
+
+        if (url.Length == 0)
+            return "";
+
+        if (url.StartsWith("//"))
+            url = "https:" + url;
+        else if (url.StartsWith("/"))
+            return url;
+        else if (!System.Text.RegularExpressions.Regex.IsMatch(url, @"^[a-zA-Z][a-zA-Z0-9+.\-]*://"))
+            url = "https://" + url;
+
+        return Uri.TryCreate(url, UriKind.Absolute, out var nUri) &&
+               (nUri.Scheme == Uri.UriSchemeHttp || nUri.Scheme == Uri.UriSchemeHttps)
+            ? url
+            : "";
+    }
+
+    // Turns a video link into something the page can show.
+    (string Kind, string Src) VideoInfo(string? url)
+    {
+        string vLink = NormalizeLink(url);
+
+        if (vLink.Length == 0)
+            return ("", "");
+
+        if (vLink.StartsWith("/"))
+        {
+            string vRelExt = System.IO.Path.GetExtension(vLink.Split('?')[0]).ToLowerInvariant();
+            return vRelExt == ".mp4" || vRelExt == ".webm" || vRelExt == ".ogg" || vRelExt == ".mov"
+                ? ("file", vLink)
+                : ("link", vLink);
+        }
+
+        var vUri = new Uri(vLink);
+        string vHost = vUri.Host.ToLowerInvariant();
+        string vPath = vUri.AbsolutePath.Trim('/');
+
+        if (vHost.EndsWith("youtu.be"))
+        {
+            string vShort = vPath.Split('/')[0];
+            vShort = new string(vShort.Where(ch => char.IsLetterOrDigit(ch) || ch == '_' || ch == '-').ToArray());
+            return vShort.Length > 0 ? ("embed", "https://www.youtube.com/embed/" + vShort) : ("link", vUri.AbsoluteUri);
+        }
+
+        if (vHost.EndsWith("youtube.com"))
+        {
+            string vId = "";
+            var vQuery = System.Web.HttpUtility.ParseQueryString(vUri.Query);
+
+            if (!string.IsNullOrEmpty(vQuery["v"]))
+            {
+                vId = vQuery["v"]!;
+            }
+            else
+            {
+                var vSeg = vPath.Split('/');
+
+                if (vSeg.Length >= 2 && (vSeg[0] == "shorts" || vSeg[0] == "embed" || vSeg[0] == "live"))
+                    vId = vSeg[1];
+            }
+
+            vId = new string(vId.Where(ch => char.IsLetterOrDigit(ch) || ch == '_' || ch == '-').ToArray());
+            return vId.Length > 0 ? ("embed", "https://www.youtube.com/embed/" + vId) : ("link", vUri.AbsoluteUri);
+        }
+
+        if (vHost.EndsWith("vimeo.com"))
+        {
+            string vLast = vPath.Split('/').LastOrDefault() ?? "";
+            return vLast.Length > 0 && vLast.All(char.IsDigit)
+                ? ("embed", "https://player.vimeo.com/video/" + vLast)
+                : ("link", vUri.AbsoluteUri);
+        }
+
+        string vExt = System.IO.Path.GetExtension(vPath).ToLowerInvariant();
+
+        if (vExt == ".mp4" || vExt == ".webm" || vExt == ".ogg" || vExt == ".mov")
+            return ("file", vUri.AbsoluteUri);
+
+        return ("link", vUri.AbsoluteUri);
+    }
+}
+
+<link rel="stylesheet" href="~/css/course-content.css" asp-append-version="true" />
+
+<style>
+    a.crs-catname {
+        display: block;
+        text-decoration: none;
+    }
+
+    .ff-label-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+    }
+
+        .ff-label-row .crs-cat-btn {
+            background: transparent;
+            border: 0;
+            padding: 0 4px;
+            line-height: 1;
+            cursor: pointer;
+            color: var(--bs-primary);
+        }
+
+        .ff-label-row .crs-cat-del {
+            color: #dc3545;
+        }
+
+    /* memory cards: the picture is the main thing, the text under it stays short */
+    /* each memory box is a square (4 in a row): the picture takes the room that the text and the icons leave */
+    #contentCards .mem-card {
+        display: flex;
+        flex-direction: column;
+        aspect-ratio: 1 / 1;
+        height: auto;
+        min-height: 0;
+        overflow: hidden;
+    }
+
+        #contentCards .mem-card .cc-media {
+            position: relative;
+            flex: 1 1 0;
+            aspect-ratio: auto;
+            height: auto;
+            min-height: 0;
+            overflow: hidden;
+        }
+
+            #contentCards .mem-card .cc-media img {
+                position: absolute;
+                inset: 0;
+                width: 100%;
+                height: 100%;
+                object-fit: cover;
+            }
+
+        #contentCards .mem-card .cc-body {
+            flex: 0 0 auto;
+            padding: 8px 10px 8px;
+            gap: 3px;
+        }
+
+        #contentCards .mem-card .cc-title {
+            font-size: 15px;
+            -webkit-line-clamp: 1;
+        }
+
+        #contentCards .mem-card .cc-desc,
+        #contentCards .mem-card .cc-info,
+        #contentCards .mem-card .cc-video {
+            display: none;
+        }
+
+    .mem-vid {
+        position: absolute;
+        right: 8px;
+        bottom: 8px;
+        width: 30px;
+        height: 30px;
+        border-radius: 50%;
+        background: rgba(0,0,0,.6);
+        color: #fff;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 13px;
+    }
+
+    .mem-meta {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin: 4px 0 6px;
+        font-size: .85rem;
+    }
+
+    .mem-like {
+        border: 0;
+        background: transparent;
+        padding: 0;
+        cursor: pointer;
+        color: var(--bs-secondary-color);
+        font-weight: 700;
+    }
+
+        .mem-like.on {
+            color: #e11d48;
+        }
+
+        .mem-like:hover {
+            transform: scale(1.08);
+        }
+
+    .mem-cm {
+        color: var(--bs-secondary-color);
+        font-weight: 700;
+    }
+
+    /* viewer */
+    .mv-stage {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 300px;
+        max-height: 64vh;
+        border-radius: 12px;
+        background: #000;
+        overflow: hidden;
+    }
+
+        .mv-stage img, .mv-stage video {
+            max-width: 100%;
+            max-height: 64vh;
+            object-fit: contain;
+            display: block;
+        }
+
+        .mv-stage iframe {
+            width: 100%;
+            height: 56vh;
+            border: 0;
+        }
+
+    .mv-nav {
+        position: absolute;
+        top: 50%;
+        transform: translateY(-50%);
+        width: 42px;
+        height: 42px;
+        border: 0;
+        border-radius: 50%;
+        background: rgba(0,0,0,.55);
+        color: #fff;
+        font-size: 26px;
+        line-height: 1;
+        cursor: pointer;
+        z-index: 3;
+    }
+
+        .mv-nav:hover {
+            background: rgba(0,0,0,.8);
+        }
+
+    .mv-prev {
+        left: 10px;
+    }
+
+    .mv-next {
+        right: 10px;
+    }
+
+    .mv-count {
+        padding: 2px 10px;
+        border-radius: 99px;
+        background: rgba(var(--bs-primary-rgb), .18);
+        font-size: .8rem;
+        font-weight: 700;
+    }
+
+    .mv-tools {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin: 10px 0;
+        flex-wrap: wrap;
+    }
+
+        .mv-tools .btn.on {
+            background: var(--bs-primary);
+            color: #fff;
+        }
+
+    .mv-likebtn.on {
+        color: #e11d48;
+        border-color: #e11d48;
+    }
+
+    #mvComments {
+        max-height: 40vh;
+        overflow-y: auto;
+    }
+
+    .mv-cm {
+        padding: 6px 8px;
+        margin-bottom: 6px;
+        border: 1px solid var(--bs-border-color);
+        border-radius: 8px;
+        font-size: .9rem;
+        overflow-wrap: anywhere;
+    }
+
+        .mv-cm b {
+            color: var(--bs-primary);
+        }
+
+        .mv-cm small {
+            color: var(--bs-secondary-color);
+        }
+
+        .mv-cm button {
+            border: 0;
+            background: transparent;
+            color: #dc3545;
+            float: right;
+            cursor: pointer;
+        }
+
+            .mv-cm button.mv-cm-edit {
+                color: var(--bs-primary);
+                margin-right: 4px;
+            }
+
+    .mem-pdf-links {
+        display: none;
+    }
+
+    .mem-card.expanded {
+        aspect-ratio: auto;
+    }
+
+        .mem-card.expanded .mem-pdf-links {
+            display: block;
+            font-size: 11px;
+            overflow-wrap: anywhere;
+            padding: 4px 10px 8px;
+        }
+
+    .mem-count {
+        position: absolute;
+        right: 8px;
+        bottom: 8px;
+        padding: 1px 8px;
+        border-radius: 99px;
+        background: rgba(0,0,0,.6);
+        color: #fff;
+        font-size: 12px;
+        font-weight: 700;
+    }
+
+    .mv-thumbs {
+        display: flex;
+        gap: 6px;
+        margin-top: 8px;
+        overflow-x: auto;
+        padding-bottom: 4px;
+    }
+
+        .mv-thumbs button {
+            flex: none;
+            width: 64px;
+            height: 46px;
+            padding: 0;
+            border: 2px solid transparent;
+            border-radius: 6px;
+            overflow: hidden;
+            background: #000;
+            color: #fff;
+            cursor: pointer;
+            opacity: .7;
+        }
+
+            .mv-thumbs button.on {
+                border-color: var(--bs-primary);
+                opacity: 1;
+            }
+
+        .mv-thumbs img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            display: block;
+        }
+
+    /* the videos of the form */
+    .mem-videos {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        margin-bottom: 6px;
+    }
+
+    .mem-vd {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 4px 8px;
+        border: 2px solid var(--bs-border-color);
+        border-radius: 8px;
+        font-size: .85rem;
+    }
+
+        .mem-vd .vd-n {
+            flex: none;
+            width: 22px;
+            height: 22px;
+            border-radius: 50%;
+            background: var(--bs-primary);
+            color: #fff;
+            font-size: 11px;
+            font-weight: 700;
+            text-align: center;
+            line-height: 22px;
+        }
+
+        .mem-vd .vd-url {
+            flex: 1;
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .mem-vd .vd-del {
+            flex: none;
+            border: 0;
+            background: transparent;
+            color: #dc3545;
+            font-size: 18px;
+            line-height: 1;
+            cursor: pointer;
+        }
+
+    /* the pictures of the form */
+    .mem-photos {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(88px, 1fr));
+        gap: 8px;
+        margin-bottom: 6px;
+    }
+
+    .mem-ph {
+        position: relative;
+        height: 72px;
+        border: 2px solid var(--bs-border-color);
+        border-radius: 8px;
+        overflow: hidden;
+        background: #000;
+    }
+
+        .mem-ph.cover {
+            border-color: var(--bs-primary);
+        }
+
+        .mem-ph img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            display: block;
+        }
+
+        .mem-ph button {
+            position: absolute;
+            top: 2px;
+            width: 22px;
+            height: 22px;
+            padding: 0;
+            border: 0;
+            border-radius: 50%;
+            background: rgba(0,0,0,.65);
+            color: #fff;
+            font-size: 13px;
+            line-height: 22px;
+            cursor: pointer;
+        }
+
+        .mem-ph .ph-del {
+            right: 2px;
+        }
+
+    .mem-ph, .mem-vd {
+        cursor: grab;
+    }
+
+        .mem-ph.dragging, .mem-vd.dragging {
+            opacity: .4;
+        }
+
+        .mem-ph.drag-over, .mem-vd.drag-over {
+            outline: 2px dashed var(--bs-primary);
+            outline-offset: 1px;
+        }
+
+    .mv-stage {
+        touch-action: pan-y;
+    }
+
+    .mv-thumbs button.dragging {
+        opacity: .4;
+    }
+
+    .mv-thumbs button.drag-over {
+        outline: 2px dashed var(--bs-primary);
+        outline-offset: 1px;
+    }
+
+    .mv-thumbs.can-drag button {
+        cursor: grab;
+    }
+
+    .mem-ph .ph-mv {
+        top: auto;
+        bottom: 2px;
+        width: 20px;
+        height: 20px;
+        font-size: 9px;
+        line-height: 20px;
+    }
+
+    .mem-ph .ph-l {
+        left: 2px;
+    }
+
+    .mem-ph .ph-r {
+        right: 2px;
+    }
+
+    .mem-vd .vd-mv {
+        flex: none;
+        width: 24px;
+        height: 24px;
+        padding: 0;
+        border: 1px solid var(--bs-border-color);
+        border-radius: 6px;
+        background: transparent;
+        color: inherit;
+        font-size: 10px;
+        line-height: 1;
+        cursor: pointer;
+    }
+
+        .mem-vd .vd-mv:disabled {
+            opacity: .3;
+            cursor: default;
+        }
+
+    .mem-ph .ph-cover {
+        left: 2px;
+    }
+
+    .mem-ph .ph-tag {
+        position: absolute;
+        left: 0;
+        top: 0;
+        right: 26px;
+        background: var(--bs-primary);
+        color: #fff;
+        font-size: 10px;
+        text-align: center;
+    }
+
+    /* the right box (calendar) is wider than on the other pages */
+    @@media (min-width: 1200px) {
+        .crs-grid {
+            grid-template-columns: 250px minmax(0, 1fr) 270px;
+        }
+    }
+
+    @@media (min-width: 768px) and (max-width: 1199.98px) {
+        .crs-grid {
+            grid-template-columns: minmax(0, 1fr) 270px;
+        }
+    }
+
+    /* calendar (same look as the calendar of the HOME page) */
+    .cal-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 8px;
+        font-weight: 800;
+        font-size: 14px;
+    }
+
+    .cal-nav {
+        width: 28px;
+        height: 28px;
+        border: 2px solid rgba(var(--bs-primary-rgb), .5);
+        border-radius: 8px;
+        background: transparent;
+        color: var(--bs-body-color);
+        line-height: 1;
+        cursor: pointer;
+    }
+
+        .cal-nav:hover {
+            border-color: var(--bs-primary);
+            color: var(--bs-primary);
+        }
+
+    .cal-month {
+        flex: 1;
+        min-width: 0;
+        margin: 0 6px;
+        border-width: 2px;
+    }
+
+    .cal-year-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 8px;
+        font-size: 12px;
+        font-weight: 800;
+    }
+
+        .cal-year-row input {
+            flex: 1;
+            min-width: 0;
+            border-width: 2px;
+            text-align: center;
+        }
+
+    .cal-grid {
+        display: grid;
+        grid-template-columns: repeat(7, 1fr);
+        gap: 3px;
+        text-align: center;
+        font-size: 12px;
+    }
+
+        .cal-grid .dow {
+            font-weight: 800;
+            color: var(--bs-secondary-color);
+            padding: 3px 0;
+        }
+
+        .cal-grid .day {
+            position: relative;
+            padding: 5px 0;
+            border: 0;
+            border-radius: 8px;
+            background: transparent;
+            color: inherit;
+            font: inherit;
+            cursor: pointer;
+        }
+
+            .cal-grid .day:hover {
+                background: rgba(var(--bs-primary-rgb), .15);
+            }
+
+            .cal-grid .day.blank {
+                visibility: hidden;
+                cursor: default;
+            }
+
+            .cal-grid .day.today {
+                background: var(--bs-primary);
+                color: #fff;
+                font-weight: 800;
+            }
+
+            .cal-grid .day.selected {
+                outline: 2px solid var(--bs-primary);
+                outline-offset: 1px;
+            }
+
+            .cal-grid .day.has-event {
+                font-weight: 800;
+            }
+
+                .cal-grid .day.has-event::after {
+                    content: "";
+                    position: absolute;
+                    left: 50%;
+                    bottom: 2px;
+                    width: 5px;
+                    height: 5px;
+                    margin-left: -2.5px;
+                    border-radius: 50%;
+                    background: #dc2626;
+                }
+
+    .cal-goto {
+        display: flex;
+        gap: 6px;
+        margin-top: 10px;
+    }
+
+        .cal-goto input {
+            flex: 1;
+            min-width: 0;
+            border-width: 2px;
+        }
+
+    .cal-today {
+        padding: 0 12px;
+        border: 2px solid rgba(var(--bs-primary-rgb), .5);
+        border-radius: 8px;
+        background: transparent;
+        color: var(--bs-body-color);
+        font-size: 12px;
+        font-weight: 800;
+        cursor: pointer;
+    }
+
+        .cal-today:hover {
+            border-color: var(--bs-primary);
+            color: var(--bs-primary);
+        }
+
+    .cal-selected {
+        margin-top: 8px;
+        font-size: 12px;
+        color: var(--bs-secondary-color);
+        min-height: 16px;
+    }
+
+    .mem-daybar {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 8px;
+        padding: 6px 10px;
+        border: 2px solid var(--bs-primary);
+        border-radius: 10px;
+        font-weight: 700;
+    }
+
+    @@media (max-width: 991px) {
+        .mv-stage {
+            min-height: 220px;
+        }
+    }
+</style>
+
+<div class="crs-page" id="crsState" data-open-album="@openAlbum">
+    <div class="crs-grid">
+
+        <!-- LEFT: the albums -->
+        <aside class="home-panel crs-right crs-own">
+            <div class="panel-head">
+                <span>&#9776;</span>
+                <span>Albums</span>
+            </div>
+            <div class="panel-body">
+                <select class="form-select form-select-sm mb-2" id="albumSort" aria-label="Sort the albums" title="Sort the albums">
+                    <option value="">Sort: Default</option>
+                    <option value="az">A &rarr; Z</option>
+                    <option value="za">Z &rarr; A</option>
+                    <option value="most">Most memories</option>
+                    <option value="recent">Latest memory</option>
+                </select>
+                <div class="crs-catlist">
+                    @foreach (var al in Model.Albums)
+                    {
+                        <div class="crs-catrow">
+                            <button type="button" class="crs-catname" data-cat-filter="@al.Name.ToLowerInvariant()" title="Show @al.Name">@al.Name</button>
+
+                            @if (isAdmin)
+                            {
+                                <button type="button" class="crs-cat-btn" data-mem-album="edit" data-name="@al.Name" title="Rename" aria-label="Rename @al.Name">&#9998;</button>
+                                <button type="button" class="crs-cat-btn crs-cat-del" data-mem-album="delete" data-name="@al.Name" title="Delete" aria-label="Delete @al.Name">&#10005;</button>
+                            }
+                        </div>
+                    }
+
+                    @if (!Model.Albums.Any())
+                    {
+                        <div class="small text-muted px-1">No album yet.</div>
+                    }
+
+                    @if (isAdmin)
+                    {
+                        <button type="button" class="btn btn-sm btn-primary w-100 mt-2" data-mem-album="add">+ Add album</button>
+                    }
+                </div>
+            </div>
+        </aside>
+
+        <!-- MIDDLE: the memories -->
+        <main class="home-panel middle-panel">
+            <div class="panel-head">
+                <span>&#10022;</span>
+                <span>Memory</span>
+            </div>
+
+            <div class="panel-body">
+                <div class="middle-toolbar">
+                    <input type="search" id="homeSearch" class="home-search" placeholder="Search in Memory" aria-label="Search memories" autocomplete="off" />
+
+                    <div class="toolbar-actions">
+                        <button type="button" class="icon-btn icon-pdf" data-home-pdf="list" title="Download PDF of the shown memories" aria-label="Download PDF of the shown memories">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6M10 9h2" /></svg>
+                        </button>
+
+                        <a href="@Url.Action("Export", "Memory")" class="icon-btn icon-csv" title="Download all memories as an Excel (CSV) file" aria-label="Download all memories as an Excel (CSV) file">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10M8 10l4 4 4-4M5 19h14" /></svg>
+                        </a>
+
+                        @if (isAdmin)
+                        {
+                            <button type="button" class="icon-btn icon-add" data-home-action="add" title="Add memory" aria-label="Add memory">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+                            </button>
+
+                            <button type="button" class="icon-btn icon-select" data-select-toggle title="Select memories to archive" aria-label="Select memories to archive">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6l2 2 3-3M4 14l2 2 3-3M12 7h8M12 15h8" /></svg>
+                            </button>
+                        }
+                    </div>
+                </div>
+
+                @if (isAdmin)
+                {
+                    <div class="bulk-bar d-none" id="bulkBar" data-delete-url="@Url.Action("ArchiveMany", "Memory")">
+                        <button type="button" class="rem-chip" id="bulkAll">Select all</button>
+                        <span class="bulk-count" id="bulkCount">0 selected</span>
+                        <button type="button" class="btn btn-danger btn-sm" id="bulkDelete">Archive selected</button>
+                        <button type="button" class="btn btn-outline-success btn-sm" data-bulk-op="publish">Publish</button>
+                        <button type="button" class="btn btn-outline-secondary btn-sm" data-bulk-op="draft">Make draft</button>
+                        <select class="form-select form-select-sm d-inline-block w-auto" id="bulkAlbum" aria-label="Album for the selected memories">
+                            <option value="">No album</option>
+                            @foreach (var al in Model.Albums)
+                            {
+                                <option value="@al.Name">@al.Name</option>
+                            }
+                        </select>
+                        <button type="button" class="btn btn-outline-primary btn-sm" data-bulk-op="album">Move to album</button>
+                        <button type="button" class="rem-chip" id="bulkCancel">Cancel</button>
+                    </div>
+                }
+
+                <div class="mem-daybar d-none pdf-hide" id="memDayBar">
+                    <span id="memDayText"></span>
+                    <button type="button" class="rem-chip" id="memDayClear">Show all days</button>
+                </div>
+
+                @if (Model.Albums.Any() || hasOther)
+                {
+                    <div class="group-chips" id="groupChips">
+                        <button type="button" class="group-chip active" data-group="">All albums</button>
+
+                        @foreach (var al in Model.Albums)
+                        {
+                            <button type="button" class="group-chip" data-group="@al.Name.ToLowerInvariant()">@al.Name</button>
+                        }
+
+                        @if (hasOther)
+                        {
+                            <button type="button" class="group-chip" data-group="__other">Other</button>
+                        }
+                    </div>
+                }
+
+                @if (Model.Items.Count > 0)
+                {
+                    <div class="group-chips" id="memChips">
+                        <button type="button" class="group-chip active" data-f="">All</button>
+                        <button type="button" class="group-chip" data-f="fav">&#9829; Favorites</button>
+                        <button type="button" class="group-chip" data-f="photo">Photos</button>
+                        <button type="button" class="group-chip" data-f="video">Videos</button>
+                        <button type="button" class="group-chip" data-f="combine" title="Memories that have both pictures and videos">Combine</button>
+                        @if (isAdmin)
+                        {
+                            <button type="button" class="group-chip" data-f="archived">Archived (@archivedCount)</button>
+                        }
+                    </div>
+                }
+
+                @if (Model.Items.Count > 1)
+                {
+                    <div class="sort-row">
+                        <label for="sortSelect">Sort</label>
+                        <select id="sortSelect" class="form-select form-select-sm">
+                            <option value="default">Default</option>
+                            <option value="taken-new">Date: newest first</option>
+                            <option value="taken-old">Date: oldest first</option>
+                            <option value="added-new">Added: newest first</option>
+                            <option value="added-old">Added: oldest first</option>
+                            <option value="az">Title A-Z</option>
+                            <option value="za">Title Z-A</option>
+                            <option value="liked">Most liked</option>
+                            <option value="commented">Most commented</option>
+                            <option value="rating">Top rated</option>
+                            <option value="rated">Most rated</option>
+                            @if (isAdmin)
+                            {
+                                <option value="draft">Draft first</option>
+                            }
+                        </select>
+                    </div>
+                }
+
+                @if (Model.Items.Any())
+                {
+                    <div class="d-none" id="rateToken" data-rate="@Url.Action("Rate", "Rating")" data-who="@Url.Action("Who", "Rating")" data-admin="@(isAdmin ? "1" : "0")">@Html.AntiForgeryToken()</div>
+
+                    <div class="content-cards course-compact" id="contentCards">
+                        @for (int i = 0; i < Model.Items.Count; i++)
+                        {
+                            var m = Model.Items[i];
+                            var initial = string.IsNullOrWhiteSpace(m.Title) ? "?" : m.Title.Trim().Substring(0, 1).ToUpperInvariant();
+                            var mVideoUrls = Model.Videos.TryGetValue(m.Id, out var vTmp) && vTmp.Count > 0
+                                ? vTmp
+                                : (string.IsNullOrWhiteSpace(m.VideoUrl) ? new List<string>() : new List<string> { m.VideoUrl });
+                            var mVideoInfos = mVideoUrls.Select(u => VideoInfo(u)).Where(v => v.Kind != "").Select(v => new { kind = v.Kind, src = v.Src }).ToList();
+                            string mVideosJson = System.Text.Json.JsonSerializer.Serialize(mVideoInfos);
+                            string mVideoRawJson = System.Text.Json.JsonSerializer.Serialize(mVideoUrls);
+                            var mVals = Model.Values.TryGetValue(m.Id, out var mvTmp) ? mvTmp : new Dictionary<int, string>();
+                            var mCustom = customFields.Where(x => mVals.ContainsKey(x.Id)).Select(x => new { x.Label, Value = mVals[x.Id] }).ToList();
+                            string mJson = System.Text.Json.JsonSerializer.Serialize(mVals.ToDictionary(k => k.Key.ToString(), k => k.Value));
+                            string mAlbum = string.IsNullOrWhiteSpace(m.Album) ? "No album" : m.Album;
+                            int mLikes = Model.Likes.TryGetValue(m.Id, out var lk) ? lk : 0;
+                            int mComments = Model.Comments.TryGetValue(m.Id, out var cm) ? cm : 0;
+                            bool mLiked = Model.Liked.Contains(m.Id);
+                            var mRate = Model.Ratings.TryGetValue(m.Id, out var mrTmp) ? mrTmp : new ASPDOTNET.Models.RatingInfo();
+                            var mWhen = When(m);
+                            string mDate = mWhen.ToString("dd MMM yyyy");
+                            var mPhotos = Model.Photos.TryGetValue(m.Id, out var phTmp) && phTmp.Count > 0
+                                ? phTmp
+                                : (string.IsNullOrWhiteSpace(m.ImageUrl) ? new List<string>() : new List<string> { m.ImageUrl });
+                            string mPhotosJson = System.Text.Json.JsonSerializer.Serialize(mPhotos.Select(NormalizeLink).Where(x => x.Length > 0).ToList());
+                            string mTakenValue = m.TakenOn.HasValue ? m.TakenOn.Value.ToString("yyyy-MM-dd") : "";
+
+                            <article class="content-card mem-card" data-id="@m.Id" data-rate-scope="memory" data-rating-avg="@mRate.Average.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)" data-rating-n="@mRate.Count" data-rating-mine="@mRate.Mine" data-group="@(IsOther(m) ? "__other" : (m.Album ?? "").Trim().ToLowerInvariant())" data-kind="@(mVideoInfos.Count > 0 && mPhotos.Count > 0 ? "combine" : (mVideoInfos.Count > 0 ? "video" : (mPhotos.Count > 0 ? "photo" : "none")))" data-year="@mWhen.Year" data-taken="@mWhen.ToString("yyyyMMdd")" data-likes="@mLikes" data-comments="@mComments" data-liked="@(mLiked ? "1" : "0")" data-archived="@(m.IsArchived ? "1" : "0")" data-draft="@(m.IsPublished ? "0" : "1")" data-videos="@mVideosJson" data-photos="@mPhotosJson">
+                                <div class="cc-media" style="background:@palette[i % palette.Length]">
+                                    <span class="cc-initial">@initial</span>
+
+                                    @if (mPhotos.Count > 0)
+                                    {
+                                        <img src="@NormalizeLink(mPhotos[0])" alt="@m.Title" loading="lazy" />
+                                    }
+
+                                    @if (mPhotos.Count > 1)
+                                    {
+                                        <span class="mem-count pdf-hide" title="@mPhotos.Count pictures">&#9635; @mPhotos.Count</span>
+                                    }
+
+                                    @if (mVideoInfos.Count > 0)
+                                    {
+                                        <span class="mem-vid pdf-hide" aria-hidden="true">&#9654;</span>
+                                    }
+
+                                    @if (isAdmin && m.IsArchived)
+                                    {
+                                        <span class="cc-draft">Archived</span>
+                                    }
+                                    else if (isAdmin && !m.IsPublished)
+                                    {
+                                        <span class="cc-draft">Draft</span>
+                                    }
+                                </div>
+
+                                <div class="cc-body">
+                                    <div class="cc-cat">@mAlbum</div>
+                                    <h3 class="cc-title">@m.Title</h3>
+                                    <div class="cc-date">@mDate</div>
+
+                                    <div class="mem-meta pdf-hide">
+                                        <button type="button" class="mem-like @(mLiked ? "on" : "")" data-mem-like data-id="@m.Id" title="Like" aria-label="Like @m.Title">&#9829; <span class="mem-like-n">@mLikes</span></button>
+                                        <span class="mem-cm" title="Comments">&#128172; <span class="mem-cm-n">@mComments</span></span>
+                                    </div>
+
+                                    @if (mCustom.Count > 0)
+                                    {
+                                        <div class="cc-info">
+                                            @foreach (var ci in mCustom)
+                                            {
+                                                <div><i>@ci.Label</i> @ci.Value</div>
+                                            }
+                                        </div>
+                                    }
+
+                                    @if (!Hide("content"))
+                                    {
+                                        <p class="cc-desc">@m.Caption</p>
+                                    }
+
+                                    <div class="mem-pdf-links">
+                                        @if (mPhotos.Count > 1 || mVideoUrls.Count > 0)
+                                        {
+                                            <div><b>Photos (@mPhotos.Count):</b> @string.Join("  |  ", mPhotos.Select(NormalizeLink))</div>
+                                            <div><b>Videos (@mVideoUrls.Count):</b> @string.Join("  |  ", mVideoUrls)</div>
+                                        }
+                                    </div>
+
+                                    <div class="d-none" data-detail-rows>
+                                        <div data-k="Album">@mAlbum</div>
+                                        <div data-k="Date">@mDate</div>
+                                        @if (mRate.Count > 0)
+                                        {
+                                            <div data-k="Rating">@mRate.Average.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) of 5 (@mRate.Count)</div>
+                                        }
+                                        @foreach (var ci in mCustom)
+                                        {
+                                            <div data-k="@ci.Label">@ci.Value</div>
+                                        }
+                                    </div>
+
+                                    <div class="cc-actions">
+                                        <button type="button" class="icon-btn icon-view sm" data-card-view title="View" aria-label="View @m.Title">
+                                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 15a3 3 0 100-6 3 3 0 000 6z" /></svg>
+                                        </button>
+
+                                        <button type="button" class="icon-btn icon-pdf sm" data-home-pdf="card" title="Download PDF" aria-label="Download PDF of @m.Title">
+                                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6M10 9h2" /></svg>
+                                        </button>
+
+                                        @if (isAdmin)
+                                        {
+                                            <button type="button" class="icon-btn icon-edit sm" data-home-action="edit" data-id="@m.Id" data-title="@m.Title" data-content="@m.Caption" data-image="@m.ImageUrl" data-photos="@mPhotosJson" data-videos="@mVideoRawJson" data-taken="@mTakenValue" data-fields="@mJson" data-order="@m.DisplayOrder" data-group="@m.Album" data-published="@(m.IsPublished ? "true" : "false")" title="Edit" aria-label="Edit @m.Title">
+                                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9a2.8 2.8 0 00-4-4L4 16v4zM14 6l4 4" /></svg>
+                                            </button>
+
+                                            <button type="button" class="icon-btn icon-dup sm" data-home-action="duplicate" data-id="@m.Id" data-title="@m.Title" data-content="@m.Caption" data-image="@m.ImageUrl" data-photos="@mPhotosJson" data-videos="@mVideoRawJson" data-taken="@mTakenValue" data-fields="@mJson" data-order="@m.DisplayOrder" data-group="@m.Album" data-published="@(m.IsPublished ? "true" : "false")" title="Duplicate" aria-label="Duplicate @m.Title">
+                                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 9h10v10H9zM5 15V5h10" /></svg>
+                                            </button>
+
+                                            @if (!m.IsArchived)
+                                            {
+                                                <button type="button" class="icon-btn icon-archive sm" data-home-action="archive" data-id="@m.Id" title="Archive (hide, can be restored)" aria-label="Archive @m.Title">
+                                                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16v3H4zM6 10v9h12v-9M10 14h4" /></svg>
+                                                </button>
+                                            }
+                                            else
+                                            {
+                                                <button type="button" class="icon-btn icon-restore sm" data-home-action="restore" data-id="@m.Id" title="Restore" aria-label="Restore @m.Title">
+                                                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 108-8M4 4v5h5" /></svg>
+                                                </button>
+
+                                                <button type="button" class="icon-btn icon-delete sm" data-home-action="delete" data-id="@m.Id" data-title="@m.Title" title="Delete forever" aria-label="Delete @m.Title forever">
+                                                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" /></svg>
+                                                </button>
+                                            }
+                                        }
+                                    </div>
+                                </div>
+                            </article>
+                        }
+                    </div>
+
+                    <div class="search-empty d-none" id="searchEmpty">No matching memory.</div>
+                }
+                else
+                {
+                    <div class="empty-content">
+                        <div class="empty-icon">&#10022;</div>
+                        <h3>Memory</h3>
+                        <p>No memory has been added yet.@(isAdmin ? " Add an album on the left, then use the + button." : "")</p>
+                    </div>
+                }
+            </div>
+        </main>
+
+        <!-- RIGHT: calendar (click a day to see its memories) and the years -->
+        <aside class="home-panel crs-right">
+            <div class="panel-head">
+                <span>&#9638;</span>
+                <span>Calendar</span>
+            </div>
+            <div class="panel-body">
+                <div class="cal-head">
+                    <button type="button" class="cal-nav" id="calPrev" aria-label="Previous month">&#8249;</button>
+                    <select id="calMonth" class="form-select form-select-sm cal-month" aria-label="Month"></select>
+                    <button type="button" class="cal-nav" id="calNext" aria-label="Next month">&#8250;</button>
+                </div>
+                <div class="cal-year-row">
+                    <label for="calYear">Year</label>
+                    <input type="number" id="calYear" class="form-control form-control-sm" min="1900" max="2100" />
+                </div>
+
+                <div class="cal-grid" id="calGrid"></div>
+
+                <div class="cal-goto">
+                    <input type="date" id="calDate" class="form-control form-control-sm" aria-label="Go to date" />
+                    <button type="button" class="cal-today" id="calToday">Today</button>
+                </div>
+                <div class="cal-selected" id="calSelected"></div>
+            </div>
+        </aside>
+    </div>
+</div>
+
+<!-- viewer: big picture or video, slideshow, like and comments -->
+<div class="modal fade" id="memViewer" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-xl modal-dialog-centered modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <div>
+                    <div class="small fw-bold text-uppercase text-muted" id="mvMeta"></div>
+                    <h5 class="modal-title" id="mvTitle"></h5>
+                </div>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <div class="row g-3">
+                    <div class="col-lg-8">
+                        <div class="mv-stage" id="mvStage">
+                            <button type="button" class="mv-nav mv-prev" id="mvPrev" aria-label="Previous">&#8249;</button>
+                            <button type="button" class="mv-nav mv-next" id="mvNext" aria-label="Next">&#8250;</button>
+                            <div id="mvMedia" class="w-100 d-flex align-items-center justify-content-center"></div>
+                        </div>
+
+                        <div class="mv-thumbs d-none" id="mvThumbs"></div>
+
+                        <div class="mv-tools">
+                            <button type="button" class="btn btn-outline-secondary btn-sm mv-likebtn" id="mvLike" aria-label="Like">&#9829; <span id="mvLikeN">0</span></button>
+                            <button type="button" class="btn btn-outline-primary btn-sm" id="mvPlay" aria-label="Slideshow" title="Slideshow">&#9654; Slideshow</button>
+                            <button type="button" class="btn btn-outline-secondary btn-sm" id="mvOrder" style="display:none" title="Change the order of the pictures and videos">&#9654; Videos first</button>
+                            <span class="mv-count ms-auto" id="mvCount"></span>
+                        </div>
+
+                        <div id="mvCaption" style="white-space:pre-line;overflow-wrap:anywhere"></div>
+                        <div id="mvDetail" class="mt-2"></div>
+                    </div>
+
+                    <div class="col-lg-4">
+                        <div class="d-flex align-items-center justify-content-between mb-2">
+                            <div class="fw-bold">Comments (<span id="mvCmN">0</span>)</div>
+                            <button type="button" class="btn btn-outline-secondary btn-sm py-0" id="mvCmSort" title="Change the order of the comments">&#8593; Oldest first</button>
+                        </div>
+                        <div id="mvComments"></div>
+                        <div id="mvCmError" class="alert alert-danger py-1 px-2 small d-none" role="alert"></div>
+                        <form id="mvCmForm" class="mt-2" novalidate>
+                            @Html.AntiForgeryToken()
+                            <textarea id="mvCmText" class="form-control" rows="2" maxlength="500" placeholder="Write a comment"></textarea>
+                            <button type="submit" class="btn btn-primary btn-sm mt-2" id="mvCmSend">Send</button>
+                        </form>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div id="memPublic"
+     data-like="@Url.Action("Like", "Memory")"
+     data-comments="@Url.Action("Comments", "Memory")"
+     data-add-comment="@Url.Action("AddComment", "Memory")"
+     data-delete-comment="@Url.Action("DeleteComment", "Memory")"
+     data-edit-comment="@Url.Action("EditComment", "Memory")"
+     data-reorder="@(isAdmin ? Url.Action("Reorder", "Memory") : "")"></div>
+
+@if (isAdmin)
+{
+    <div class="modal fade" id="memModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+            <div class="modal-content">
+                <form id="memForm" novalidate>
+                    @Html.AntiForgeryToken()
+                    <input type="hidden" id="memId" name="id" value="0" />
+
+                    <div class="modal-header">
+                        <h5 class="modal-title" id="memModalTitle">Add memory</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+
+                    <div class="modal-body">
+                        <div id="memError" class="alert alert-danger d-none" role="alert"></div>
+
+                        <div class="mb-3">
+                            <label class="form-label" for="memAlbum">Album (choose one you created with Add album)</label>
+                            <select id="memAlbum" name="album" class="form-select">
+                                <option value="">No album</option>
+                                @foreach (var an in albumNames)
+                                {
+                                    <option value="@an">@an</option>
+                                }
+                            </select>
+                        </div>
+
+                        <div class="mb-3 ff-field" data-ff-key="title">
+                            <label class="form-label ff-label-row" for="memTitle"><span class="ff-label-text">@L("title")</span> <button type="button" class="crs-cat-btn" data-ff="edit" data-id="@(Model.Fields.First(x => x.Key == "title").Id)" data-key="title" data-label="@L("title")" data-kind="text" title="Rename this field" aria-label="Rename this field">&#9998;</button></label>
+                            <input id="memTitle" name="title" class="form-control" maxlength="120" />
+                        </div>
+
+                        <div class="mb-3">
+                            <label class="form-label" for="memDate">Date <span class="text-muted" title="Fixed, cannot be changed">&#128274;</span></label>
+                            <input id="memDate" name="takenOn" type="date" class="form-control" />
+                        </div>
+
+                        <div class="mb-3 ff-field @(Hide("content") ? "ff-hidden" : "")" data-ff-key="content">
+                            <label class="form-label ff-label-row" for="memContent">
+                                <span class="ff-label-text">@L("content")</span> <button type="button" class="crs-cat-btn" data-ff="edit" data-id="@(Model.Fields.First(x => x.Key == "content").Id)" data-key="content" data-label="@L("content")" data-kind="text" title="Rename this field" aria-label="Rename this field">&#9998;</button>
+                                <button type="button" class="crs-cat-btn crs-cat-del" data-ff="delete" data-id="@(Model.Fields.First(x => x.Key == "content").Id)" data-key="content" data-label="@L("content")" title="Delete this field" aria-label="Delete this field">&#10005;</button>
+                            </label>
+                            <textarea id="memContent" name="content" class="form-control" rows="4" maxlength="2000"></textarea>
+                        </div>
+
+                        <div class="mb-3 ff-field @(Hide("image") ? "ff-hidden" : "")" data-ff-key="image">
+                            <label class="form-label ff-label-row" for="memImage">
+                                <span class="ff-label-text">@L("image")</span> <button type="button" class="crs-cat-btn" data-ff="edit" data-id="@(Model.Fields.First(x => x.Key == "image").Id)" data-key="image" data-label="@L("image")" data-kind="text" title="Rename this field" aria-label="Rename this field">&#9998;</button>
+                                <button type="button" class="crs-cat-btn crs-cat-del" data-ff="delete" data-id="@(Model.Fields.First(x => x.Key == "image").Id)" data-key="image" data-label="@L("image")" title="Delete this field" aria-label="Delete this field">&#10005;</button>
+                            </label>
+                            <div id="memPhotos" class="mem-photos" data-upload-url="@Url.Action("Upload", "Media")"></div>
+                            <div class="input-group input-group-sm">
+                                <input id="memImage" class="form-control" maxlength="500" placeholder="Paste a picture link" />
+                                <button type="button" class="btn btn-outline-primary" id="memImageAdd">Add link</button>
+                            </div>
+                            <input type="file" id="memFiles" class="form-control form-control-sm mt-1" accept="image/*" multiple aria-label="Choose picture files" />
+                            <div class="small text-muted" id="memPhotoStatus">Up to 20 pictures. The first one is the cover; press the star to make another one the cover.</div>
+                        </div>
+
+                        <div id="ftCustomFields">
+                            @foreach (var cf in customFields)
+                            {
+                                <div class="mb-3 ff-field" data-ff-key="" data-ff-id="@cf.Id">
+                                    <label class="form-label ff-label-row" for="@("memCf" + cf.Id)">
+                                        <span class="ff-label-text">@cf.Label</span> <button type="button" class="crs-cat-btn" data-ff="edit" data-id="@cf.Id" data-key="" data-label="@cf.Label" data-kind="@cf.Kind" title="Rename this field" aria-label="Rename this field">&#9998;</button>
+                                        <button type="button" class="crs-cat-btn crs-cat-del" data-ff="delete" data-id="@cf.Id" data-key="" data-label="@cf.Label" title="Delete this field" aria-label="Delete this field">&#10005;</button>
+                                    </label>
+                                    @if (cf.Kind == "longtext")
+                                    {
+                                        <textarea id="@("memCf" + cf.Id)" name="@("cf_" + cf.Id)" data-cf="@cf.Id" class="form-control" rows="3" maxlength="2000"></textarea>
+                                    }
+                                    else
+                                    {
+                                        <input id="@("memCf" + cf.Id)" name="@("cf_" + cf.Id)" data-cf="@cf.Id" class="form-control" maxlength="300" type="@(cf.Kind == "number" ? "number" : cf.Kind == "date" ? "date" : "text")" step="any" />
+                                    }
+                                </div>
+                            }
+                        </div>
+
+                        <div class="mb-3">
+                            <button type="button" class="btn btn-link px-0" data-ff="add">+ Add field</button>
+
+                            <div id="ffHidden" class="small text-muted">
+                                <span class="ff-chip @(Hide("content") ? "" : " d-none")" data-ff-key="content"><span class="ff-label-text">@L("content")</span> (hidden) <button type="button" class="btn btn-link btn-sm p-0" data-ff="restore" data-key="content">show</button></span>
+                                <span class="ff-chip @(Hide("image") ? "" : " d-none")" data-ff-key="image"><span class="ff-label-text">@L("image")</span> (hidden) <button type="button" class="btn btn-link btn-sm p-0" data-ff="restore" data-key="image">show</button></span>
+                            </div>
+
+                            <div id="ffPanel" class="border rounded p-2 mt-2 d-none">
+                                <div id="ffError" class="alert alert-danger d-none py-1 px-2 small" role="alert"></div>
+                                <p class="mb-2 d-none" id="ffDeleteText"></p>
+                                <div id="ffFormBox">
+                                    <label class="form-label fw-bold" for="ffLabel">Field name</label>
+                                    <input id="ffLabel" class="form-control mb-2" maxlength="80" />
+                                    <div id="ffKindBox">
+                                        <label class="form-label fw-bold" for="ffKind">Type</label>
+                                        <select id="ffKind" class="form-select mb-2">
+                                            <option value="text">Text</option>
+                                            <option value="longtext">Long text</option>
+                                            <option value="number">Number</option>
+                                            <option value="date">Date</option>
+                                            <option value="link">Link</option>
+                                        </select>
+                                    </div>
+                                </div>
+                                <div class="d-flex gap-2">
+                                    <button type="button" class="btn btn-primary btn-sm" id="ffSave">Save</button>
+                                    <button type="button" class="btn btn-outline-secondary btn-sm" id="ffCancel">Cancel</button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="mb-3">
+                            <label class="form-label" for="memVideo">Videos (optional) <span class="text-muted" title="Fixed, cannot be changed">&#128274;</span></label>
+                            <div id="memVideos" class="mem-videos" data-upload-url="@Url.Action("Upload", "Media")"></div>
+                            <div class="input-group input-group-sm">
+                                <input id="memVideo" class="form-control" maxlength="500" placeholder="YouTube, Vimeo or .mp4 link" />
+                                <button type="button" class="btn btn-outline-primary" id="memVideoAdd">Add link</button>
+                            </div>
+                            <input type="file" id="memVideoFiles" class="form-control form-control-sm mt-1" accept="video/mp4,video/webm,video/quicktime" multiple aria-label="Choose video files" />
+                            <div class="small text-muted" id="memVideoStatus">Up to 10 videos. Paste a link and press Add link, or choose files.</div>
+                        </div>
+
+                        <div class="row g-3">
+                            <div class="col-sm-6">
+                                <label class="form-label" for="memOrder">Display order</label>
+                                <input id="memOrder" name="displayOrder" type="number" class="form-control" value="0" />
+                            </div>
+                            <div class="col-sm-6 d-flex align-items-end">
+                                <div class="form-check">
+                                    <input id="memPublished" type="checkbox" class="form-check-input" checked />
+                                    <label class="form-check-label" for="memPublished">Published</label>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                        <button type="submit" class="btn btn-primary" id="memSave">Save</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <div id="ffUrls" data-scope="memory" data-form="memForm"
+         data-save="@Url.Action("Save", "FormField")"
+         data-delete="@Url.Action("Delete", "FormField")"
+         data-restore="@Url.Action("Restore", "FormField")"></div>
+
+    <div class="modal fade" id="memDelModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">Delete memory forever</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div id="memDelError" class="alert alert-danger d-none" role="alert"></div>
+                    <p class="mb-0">Delete <strong id="memDelTitle"></strong> permanently, with its likes and comments? This cannot be undone.</p>
+                    @Html.AntiForgeryToken()
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="button" class="btn btn-danger" id="memDelConfirm">Delete</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal fade" id="bulkDelModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">Archive selected</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div id="bulkDelError" class="alert alert-danger d-none" role="alert"></div>
+                    <p class="mb-0">Archive <strong id="bulkDelCount"></strong>? They are hidden from visitors and can be restored later.</p>
+                    @Html.AntiForgeryToken()
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="button" class="btn btn-warning" id="bulkDelConfirm">Archive</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div id="memUrls"
+         data-save="@Url.Action("Save", "Memory")"
+         data-delete="@Url.Action("Delete", "Memory")"
+         data-archive="@Url.Action("Archive", "Memory")"
+         data-bulk="@Url.Action("BulkUpdate", "Memory")"
+         data-restore="@Url.Action("Restore", "Memory")"
+         data-add-album="@Url.Action("AddAlbum", "Memory")"
+         data-rename-album="@Url.Action("RenameAlbum", "Memory")"
+         data-delete-album="@Url.Action("DeleteAlbum", "Memory")"></div>
+
+    <div class="modal fade" id="memAlbumAddModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <form id="memAlbumAddForm" novalidate>
+                    @Html.AntiForgeryToken()
+                    <div class="modal-header">
+                        <h5 class="modal-title">Add album</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+                    <div class="modal-body">
+                        <div id="memAlbumAddError" class="alert alert-danger d-none" role="alert"></div>
+                        <label class="form-label fw-bold" for="memAlbumAddName">Album name</label>
+                        <input type="text" id="memAlbumAddName" class="form-control" maxlength="60" />
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                        <button type="submit" class="btn btn-primary">Add</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal fade" id="memAlbumEditModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <form id="memAlbumEditForm" novalidate>
+                    @Html.AntiForgeryToken()
+                    <div class="modal-header">
+                        <h5 class="modal-title">Edit album</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+                    <div class="modal-body">
+                        <div id="memAlbumEditError" class="alert alert-danger d-none" role="alert"></div>
+                        <label class="form-label fw-bold" for="memAlbumEditName">Album name</label>
+                        <input type="text" id="memAlbumEditName" class="form-control" maxlength="60" />
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                        <button type="submit" class="btn btn-primary">Save</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal fade" id="memAlbumDelModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">Delete album</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div id="memAlbumDelError" class="alert alert-danger d-none" role="alert"></div>
+                    <p class="mb-0">Delete album <strong id="memAlbumDelName"></strong>? An album that a memory still uses cannot be deleted.</p>
+                    @Html.AntiForgeryToken()
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="button" class="btn btn-danger" id="memAlbumDelConfirm">Delete</button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@section Scripts {
+    <script src="~/js/panel-scroll.js" asp-append-version="true"></script>
+    <script src="~/js/home-pdf.js" asp-append-version="true"></script>
+    @if (isAdmin)
+    {
+        <script src="~/js/home-select.js" asp-append-version="true"></script>
+        <script src="~/js/home-upload.js" asp-append-version="true"></script>
+        <script src="~/js/memory-page.js" asp-append-version="true"></script>
+        <script src="~/js/form-fields.js" asp-append-version="true"></script>
+    }
+    <script src="~/js/memory-view.js" asp-append-version="true"></script>
+    <script src="~/js/rating.js" asp-append-version="true"></script>
+}

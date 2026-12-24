@@ -1,0 +1,213 @@
+﻿@model ASPDOTNET.Models.LoginViewModel
+
+@{
+    ViewData["Title"] = "Login";
+    ViewData["HideNav"] = true;
+}
+
+<style>
+    .auth-input-wrapper {
+        position: relative;
+    }
+
+        .auth-input-wrapper .form-control {
+            padding-right: 48px;
+        }
+
+    .visibility-toggle {
+        position: absolute;
+        top: 50%;
+        right: 12px;
+        transform: translateY(-50%);
+        border: none;
+        background: transparent;
+        color: #64748b;
+        cursor: pointer;
+        padding: 5px;
+        z-index: 5;
+    }
+
+        .visibility-toggle svg {
+            width: 21px;
+            height: 21px;
+        }
+
+    .remember-me {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        font-size: 15px;
+        font-weight: 800;
+        cursor: pointer;
+    }
+
+        .remember-me .form-check-input {
+            width: 22px;
+            height: 22px;
+            margin: 0;
+            border: 3px solid #475569;
+            border-radius: 6px;
+            cursor: pointer;
+        }
+
+            .remember-me .form-check-input:checked {
+                border-color: var(--auth-primary, #087ea4);
+                background-color: var(--auth-primary, #087ea4);
+            }
+</style>
+
+<div class="auth-card">
+
+    <h2>Welcome Back!</h2>
+
+    <p class="auth-subtitle">
+        Sign in to continue to your ASPDOTNET account.
+    </p>
+
+    @if (TempData["SuccessMessage"] != null)
+    {
+        <div class="alert alert-success">
+            @TempData["SuccessMessage"]
+        </div>
+    }
+
+    <form asp-controller="Account" asp-action="Login" method="post">
+
+        @Html.AntiForgeryToken()
+
+        <input type="hidden" asp-for="ReturnUrl" />
+
+        @if (ViewData.ModelState[string.Empty]?.Errors.Count > 0)
+        {
+            <div class="alert alert-danger" role="alert">
+                <strong>Login failed.</strong>
+                Please enter the correct information, or
+                <a asp-controller="Account" asp-action="Register">create an account</a>.
+            </div>
+        }
+
+        <div asp-validation-summary="ModelOnly" class="text-danger mb-3"></div>
+
+        <div class="mb-3">
+            <label asp-for="Role" class="form-label">Account Type</label>
+
+            <select asp-for="Role" class="form-select">
+                <option value="Admin">Admin</option>
+                <option value="Teacher">Teacher</option>
+                <option value="Student">Student</option>
+            </select>
+
+            <span asp-validation-for="Role" class="text-danger small"></span>
+        </div>
+
+        <div class="mb-3">
+            <label asp-for="Email" class="form-label">Email Address</label>
+
+            <div class="auth-input-wrapper">
+                <input asp-for="Email"
+                       class="form-control"
+                       type="email"
+                       placeholder="name@example.com"
+                       autocomplete="username" />
+
+                <button type="button"
+                        class="visibility-toggle"
+                        data-toggle-visibility
+                        data-target="Email"
+                        aria-label="Hide Email">
+
+                    <svg viewBox="0 0 24 24" fill="none"
+                         stroke="currentColor" stroke-width="2"
+                         stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z" />
+                        <circle cx="12" cy="12" r="3" />
+                    </svg>
+                </button>
+            </div>
+
+            <span asp-validation-for="Email" class="text-danger small"></span>
+        </div>
+
+        <div class="mb-3">
+            <label asp-for="Password" class="form-label">Password</label>
+
+            <div class="auth-input-wrapper">
+                <input asp-for="Password"
+                       id="loginPassword"
+                       class="form-control"
+                       type="password"
+                       placeholder="Enter your password"
+                       autocomplete="current-password" />
+
+                <button type="button"
+                        class="visibility-toggle"
+                        data-toggle-visibility
+                        data-target="loginPassword"
+                        aria-label="Show Password">
+
+                    <svg viewBox="0 0 24 24" fill="none"
+                         stroke="currentColor" stroke-width="2"
+                         stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z" />
+                        <circle cx="12" cy="12" r="3" />
+                    </svg>
+                </button>
+            </div>
+
+            <span asp-validation-for="Password" class="text-danger small"></span>
+        </div>
+
+        <div class="d-flex justify-content-start align-items-center mb-4">
+
+            <label class="remember-me">
+                <input asp-for="RememberMe" class="form-check-input" />
+                Remember Me
+            </label>
+
+        </div>
+
+        <button type="submit" class="btn btn-primary w-100">
+            Sign In
+        </button>
+
+    </form>
+
+    <p class="text-center small mt-3 mb-0">
+        Don't have an account?
+        <a asp-controller="Account" asp-action="Register">Create Account</a>
+    </p>
+
+</div>
+
+@section Scripts {
+
+    <partial name="_ValidationScriptsPartial" />
+
+    <script>
+        document.querySelectorAll("[data-toggle-visibility]").forEach(button => {
+
+            button.addEventListener("click", () => {
+
+                const targetId = button.getAttribute("data-target");
+
+                if (!targetId) return;
+
+                const input = document.getElementById(targetId);
+
+                if (!(input instanceof HTMLInputElement)) return;
+
+                if (input.type === "password") {
+                    input.type = "text";
+                    button.setAttribute("aria-label", "Hide Password");
+                }
+                else if (input.type === "text" && targetId === "loginPassword") {
+                    input.type = "password";
+                    button.setAttribute("aria-label", "Show Password");
+                }
+                else {
+                    input.classList.toggle("is-masked");
+                }
+            });
+        });
+    </script>
+}

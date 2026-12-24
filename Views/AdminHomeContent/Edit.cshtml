@@ -1,0 +1,196 @@
+@model ASPDOTNET.Models.HomeContent
+ 
+@{
+    ViewData["Title"] = "Edit Home Content";
+ 
+    var categories = new[]
+    {
+        "About Us", "History", "Purpose", "Operator",
+        "Academic", "Resources", "Student",
+        "Home", "Welcome", "Featured", "Main",
+        "Dashboard", "Statistics", "Overview",
+        "Information", "Notice", "Notices",
+        "Announcement", "Announcements", "Event", "Events"
+    };
+}
+ 
+<style>
+    .content-form-page {
+        max-width: 900px;
+        margin: 35px auto;
+        padding: 0 15px;
+    }
+ 
+    .content-form-card {
+        background: var(--bs-body-bg);
+        border: 1px solid var(--bs-border-color);
+        border-radius: 20px;
+        padding: 30px;
+        box-shadow: 0 10px 35px rgba(0,0,0,.07);
+    }
+ 
+    .form-heading {
+        margin-bottom: 28px;
+    }
+ 
+        .form-heading h1 {
+            font-size: 28px;
+            font-weight: 800;
+            margin-bottom: 7px;
+        }
+ 
+        .form-heading p {
+            color: var(--bs-secondary-color);
+            margin: 0;
+        }
+ 
+    .form-label {
+        font-weight: 700;
+        font-size: 14px;
+        margin-bottom: 8px;
+    }
+ 
+    .form-control, .form-select {
+        padding: 12px 14px;
+        border-radius: 10px;
+    }
+ 
+    .layout-preview {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 15px 17px;
+        margin-top: 12px;
+        border-radius: 12px;
+        background: var(--bs-tertiary-bg);
+        border: 1px solid var(--bs-border-color);
+    }
+ 
+        .layout-preview strong {
+            display: block;
+            font-size: 14px;
+        }
+ 
+        .layout-preview small {
+            color: var(--bs-secondary-color);
+        }
+ 
+    .layout-label {
+        margin-left: auto;
+        padding: 7px 13px;
+        border-radius: 20px;
+        font-size: 12px;
+        font-weight: 800;
+        background: #dbeafe;
+        color: #1d4ed8;
+    }
+ 
+        .layout-label.middle {
+            background: #dcfce7;
+            color: #15803d;
+        }
+ 
+        .layout-label.right {
+            background: #f3e8ff;
+            color: #7e22ce;
+        }
+ 
+    .form-actions {
+        display: flex;
+        gap: 12px;
+        margin-top: 28px;
+        flex-wrap: wrap;
+    }
+ 
+        .form-actions .btn {
+            border-radius: 9px;
+            padding: 10px 22px;
+            font-weight: 650;
+        }
+</style>
+ 
+<div class="content-form-page">
+    <div class="content-form-card">
+ 
+        <div class="form-heading">
+            <h1>Edit Home Content</h1>
+            <p>Update homepage content and its automatic placement.</p>
+        </div>
+ 
+        <form asp-action="Edit" asp-route-id="@Model.Id" method="post">
+            @Html.AntiForgeryToken()
+ 
+            <input type="hidden" asp-for="Id" />
+            <input type="hidden" name="returnUrl" value="@(ViewBag.ReturnUrl as string)" />
+ 
+            <div asp-validation-summary="ModelOnly" class="text-danger mb-3"></div>
+ 
+            <div class="mb-4">
+                <label asp-for="Category" class="form-label">Content Category</label>
+ 
+                <select asp-for="Category" class="form-select" id="categorySelect">
+                    @if (!string.IsNullOrWhiteSpace(Model.Category) &&
+                         !categories.Contains(Model.Category, StringComparer.OrdinalIgnoreCase))
+                    {
+                        <option value="@Model.Category">
+                            @Model.Category (Existing Category)
+                        </option>
+                    }
+ 
+                    @foreach (var category in categories)
+                    {
+                        <option value="@category">@category</option>
+                    }
+                </select>
+ 
+                <span asp-validation-for="Category" class="text-danger small"></span>
+ 
+                <div class="layout-preview">
+                    <div>
+                        <strong>Automatic Layout Assignment</strong>
+                        <small id="layoutDescription">
+                            The system determines the destination.
+                        </small>
+                    </div>
+ 
+                    <span id="layoutBadge" class="layout-label">Layout</span>
+                </div>
+            </div>
+ 
+            <div class="mb-3">
+                <label asp-for="Title" class="form-label">Content Title</label>
+                <input asp-for="Title" class="form-control" />
+                <span asp-validation-for="Title" class="text-danger small"></span>
+            </div>
+ 
+            <div class="mb-3">
+                <label asp-for="Content" class="form-label">Content Description</label>
+                <textarea asp-for="Content" class="form-control" rows="7"></textarea>
+                <span asp-validation-for="Content" class="text-danger small"></span>
+            </div>
+ 
+            <div class="mb-3">
+                <label asp-for="ImageUrl" class="form-label">Image URL (Optional)</label>
+                <input asp-for="ImageUrl" class="form-control" />
+                <span asp-validation-for="ImageUrl" class="text-danger small"></span>
+            </div>
+ 
+            <div class="mb-3">
+                <label asp-for="DisplayOrder" class="form-label">Display Order</label>
+                <input asp-for="DisplayOrder" type="number" min="0" class="form-control" />
+                <span asp-validation-for="DisplayOrder" class="text-danger small"></span>
+            </div>
+ 
+            <div class="form-actions">
+                <button type="submit" class="btn btn-primary">Update Content</button>
+                <a href="@(string.IsNullOrEmpty(ViewBag.ReturnUrl as string) ? Url.Action("Index") : ViewBag.ReturnUrl)" class="btn btn-outline-secondary">Cancel</a>
+            </div>
+ 
+        </form>
+    </div>
+</div>
+ 
+@section Scripts {
+    <partial name="_ValidationScriptsPartial" />
+    <script src="~/js/home-content-edit.js" asp-append-version="true"></script>
+}

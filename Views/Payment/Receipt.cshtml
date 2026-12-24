@@ -1,0 +1,200 @@
+﻿@model ASPDOTNET.Models.PaymentReceiptVm
+@using ASPDOTNET.Services
+@{
+    Layout = null;
+    string paid = Model.PaidAt.ToLocalTime().ToString("dd MMM yyyy HH:mm");
+}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Receipt @Model.ReceiptNo</title>
+    <style>
+        body {
+            font-family: Arial, Helvetica, sans-serif;
+            background: #eef1f4;
+            margin: 0;
+            padding: 24px;
+            color: #111;
+        }
+
+        .bar {
+            max-width: 640px;
+            margin: 0 auto 14px;
+            display: flex;
+            gap: 8px;
+            justify-content: flex-end;
+        }
+
+            .bar button {
+                border: 1px solid #198754;
+                background: #198754;
+                color: #fff;
+                border-radius: 6px;
+                padding: 8px 16px;
+                font-size: 14px;
+                cursor: pointer;
+            }
+
+                .bar button.alt {
+                    background: #fff;
+                    color: #198754;
+                }
+
+        .paper {
+            max-width: 640px;
+            margin: 0 auto;
+            background: #fff;
+            border: 1px solid #c9ced4;
+            border-radius: 10px;
+            padding: 32px 36px;
+        }
+
+        h1 {
+            font-size: 22px;
+            margin: 0;
+        }
+
+        .sub {
+            color: #555;
+            font-size: 13px;
+            margin-top: 2px;
+        }
+
+        .head {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            gap: 16px;
+            border-bottom: 2px solid #198754;
+            padding-bottom: 14px;
+            margin-bottom: 18px;
+        }
+
+        .no {
+            text-align: right;
+            font-size: 13px;
+            color: #333;
+        }
+
+            .no b {
+                display: block;
+                font-size: 18px;
+                color: #198754;
+            }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 14px;
+        }
+
+        td {
+            padding: 9px 0;
+            border-bottom: 1px solid #e3e6ea;
+            vertical-align: top;
+        }
+
+            td.k {
+                width: 38%;
+                color: #555;
+            }
+
+        .total {
+            margin-top: 18px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            background: #e9f6ee;
+            border: 1px solid #b7dfc7;
+            border-radius: 8px;
+            padding: 12px 16px;
+            font-size: 16px;
+        }
+
+            .total b {
+                font-size: 22px;
+            }
+
+        .stamp {
+            display: inline-block;
+            margin-top: 18px;
+            border: 2px solid #198754;
+            color: #198754;
+            border-radius: 6px;
+            padding: 4px 14px;
+            font-weight: 700;
+            letter-spacing: 2px;
+            transform: rotate(-4deg);
+        }
+
+        .foot {
+            margin-top: 22px;
+            font-size: 12px;
+            color: #666;
+        }
+
+        @@media print {
+            body {
+                background: #fff;
+                padding: 0;
+            }
+
+            .bar {
+                display: none;
+            }
+
+            .paper {
+                border: 0;
+                border-radius: 0;
+                max-width: none;
+                padding: 8px;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="bar">
+        <button type="button" id="rcPrint">Print / Save as PDF</button>
+        <button type="button" class="alt" id="rcClose">Close</button>
+    </div>
+
+    <div class="paper">
+        <div class="head">
+            <div>
+                <h1>@Model.Institution</h1>
+                <div class="sub">Payment receipt</div>
+            </div>
+            <div class="no">Receipt no.<b>@Model.ReceiptNo</b>@paid</div>
+        </div>
+
+        <table>
+            <tr><td class="k">Received from</td><td>@Model.PersonName</td></tr>
+            <tr><td class="k">For</td><td>@Model.FeeTitle</td></tr>
+            <tr><td class="k">Category</td><td>@Model.Category</td></tr>
+            <tr><td class="k">Method</td><td>@(string.IsNullOrWhiteSpace(Model.Method) ? "-" : Model.Method) (@Model.Way)</td></tr>
+            @if (!string.IsNullOrWhiteSpace(Model.Reference))
+            {
+                <tr><td class="k">Transaction ID</td><td>@Model.Reference</td></tr>
+            }
+            @if (!string.IsNullOrWhiteSpace(Model.CheckedBy))
+            {
+                <tr><td class="k">Checked by</td><td>@Model.CheckedBy</td></tr>
+            }
+            <tr><td class="k">Date and time</td><td>@paid</td></tr>
+        </table>
+
+        <div class="total"><span>Amount paid</span><b>@PaymentService.MoneyText(Model.Amount) BDT</b></div>
+
+        <div class="stamp">PAID</div>
+
+        <div class="foot">This receipt was made by the computer system and is valid without a signature.</div>
+    </div>
+
+    <script>
+        document.getElementById("rcPrint").addEventListener("click", function () { window.print(); });
+        document.getElementById("rcClose").addEventListener("click", function () { window.close(); });
+    </script>
+</body>
+</html>

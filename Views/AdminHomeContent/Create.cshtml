@@ -1,0 +1,100 @@
+@model ASPDOTNET.Models.HomeContent
+ 
+@{
+    ViewData["Title"] = "Create Home Content";
+}
+ 
+<div class="container py-4">
+    <div class="d-flex justify-content-between align-items-center mb-4">
+        <div>
+            <h2>Create Home Content</h2>
+            <p class="text-muted mb-0">Add content to your homepage.</p>
+        </div>
+        <a href="@(string.IsNullOrEmpty(ViewBag.ReturnUrl as string) ? Url.Action("Index") : ViewBag.ReturnUrl)" class="btn btn-outline-secondary">Back</a>
+    </div>
+ 
+    <div class="card shadow-sm">
+        <div class="card-body p-4">
+            <form asp-action="Create" method="post">
+                @Html.AntiForgeryToken()
+                <input type="hidden" name="returnUrl" value="@(ViewBag.ReturnUrl as string)" />
+ 
+                <div asp-validation-summary="ModelOnly" class="text-danger mb-3"></div>
+ 
+                <div class="mb-3">
+                    <label asp-for="Category" class="form-label"></label>
+                    <select asp-for="Category" id="categorySelect" class="form-select" required>
+                        <option value="">Select Category</option>
+                        <option value="About Us">About Us</option>
+                        <option value="History">History</option>
+                        <option value="Purpose">Purpose</option>
+                        <option value="Operator">Operator</option>
+                        <option value="Academic">Academic</option>
+                        <option value="Resources">Resources</option>
+                        <option value="Student">Student</option>
+                        <option value="Home">Home</option>
+                        <option value="Welcome">Welcome</option>
+                        <option value="Featured">Featured</option>
+                        <option value="Main">Main</option>
+                        <option value="Dashboard">Dashboard</option>
+                        <option value="Statistics">Statistics</option>
+                        <option value="Overview">Overview</option>
+                        <option value="Information">Information</option>
+                        <option value="Notice">Notice</option>
+                        <option value="Notices">Notices</option>
+                        <option value="Announcement">Announcement</option>
+                        <option value="Announcements">Announcements</option>
+                        <option value="Event">Event</option>
+                        <option value="Events">Events</option>
+                    </select>
+                    <span asp-validation-for="Category" class="text-danger"></span>
+                </div>
+ 
+                <div class="alert alert-info" id="layoutPreview">
+                    Select a category to see where the content will appear.
+                </div>
+ 
+                <div class="mb-3">
+                    <label asp-for="Title" class="form-label"></label>
+                    <input asp-for="Title" class="form-control" required />
+                    <span asp-validation-for="Title" class="text-danger"></span>
+                </div>
+ 
+                <div class="mb-3">
+                    <label asp-for="Content" class="form-label"></label>
+                    <textarea asp-for="Content" class="form-control" rows="6"></textarea>
+                    <span asp-validation-for="Content" class="text-danger"></span>
+                </div>
+ 
+                <div class="mb-3">
+                    <label asp-for="ImageUrl" class="form-label"></label>
+                    <input asp-for="ImageUrl" class="form-control" />
+                    <span asp-validation-for="ImageUrl" class="text-danger"></span>
+                </div>
+ 
+                <div class="mb-3">
+                    <label asp-for="DisplayOrder" class="form-label"></label>
+                    <input asp-for="DisplayOrder" class="form-control" type="number" />
+                    <span asp-validation-for="DisplayOrder" class="text-danger"></span>
+                </div>
+ 
+                <div class="form-check mb-4">
+                    <input asp-for="IsPublished" class="form-check-input" />
+                    <label asp-for="IsPublished" class="form-check-label">
+                        Publish immediately
+                    </label>
+                </div>
+ 
+                <button type="submit" class="btn btn-primary">Create Content</button>
+                <a href="@(string.IsNullOrEmpty(ViewBag.ReturnUrl as string) ? Url.Action("Index") : ViewBag.ReturnUrl)" class="btn btn-outline-secondary ms-2">Cancel</a>
+            </form>
+        </div>
+    </div>
+</div>
+ 
+@section Scripts {
+    <partial name="_ValidationScriptsPartial" />
+    <script src="~/js/home-content-create.js" asp-append-version="true"></script>
+}
+ 
+ 

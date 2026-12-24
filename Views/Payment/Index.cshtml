@@ -1,0 +1,859 @@
+﻿@model ASPDOTNET.Models.PaymentPageVm
+@using ASPDOTNET.Services
+@inject Microsoft.Extensions.Configuration.IConfiguration Config
+@{
+    var institution = string.IsNullOrWhiteSpace(Config["Payment:InstitutionName"]) ? "ASPDOTNET" : Config["Payment:InstitutionName"];
+    ViewData["Title"] = "Payment";
+    bool isAdmin = Model.IsAdmin;
+    var today = DateOnly.FromDateTime(DateTime.Now);
+
+    var cats = Model.Fees.Select(f => string.IsNullOrWhiteSpace(f.Category) ? "Other" : f.Category!).Distinct().OrderBy(x => x).ToList();
+
+    string Num(decimal d) => d.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+    string Money(decimal d) => PaymentService.MoneyText(d);
+    string KindText(string k) => k == "course" ? "Course" : k == "event" ? "Event" : "Other";
+    string Label(string s) => s == "Pending" ? "Waiting" : s;
+    string Pill(string s) => s == "Approved" ? "text-bg-success" : s == "Pending" ? "text-bg-warning" : s == "Failed" ? "text-bg-danger" : "text-bg-secondary";
+    string When(DateTime d) => d.ToLocalTime().ToString("dd MMM yyyy HH:mm");
+    string Day(DateOnly d) => d.ToString("dd MMM yyyy");
+
+    // the two payment lists: mine, and (Admin) all
+    var panes = new List<(string Name, List<ASPDOTNET.Models.PaymentTransaction> Rows, bool Person)> { ("mine", Model.Mine, false) };
+    if (isAdmin) panes.Add(("all", Model.All, true));
+
+    string[] sumLabels = isAdmin
+        ? new[] { "Collected (BDT)", "Waiting", "Today (BDT)", "Active fees" }
+        : new[] { "Paid (BDT)", "Waiting", "Open fees", "Today (BDT)" };
+}
+
+<style>
+    .pay-card {
+        background: var(--bs-body-bg);
+        border: 3px solid rgba(var(--bs-primary-rgb), .55);
+        border-radius: 14px;
+    }
+
+    .pay-tab {
+        border: 0;
+        background: transparent;
+        padding: 6px 14px;
+        border-radius: 8px;
+        color: var(--bs-secondary-color);
+    }
+
+        .pay-tab.active {
+            background: rgba(var(--bs-primary-rgb), .14);
+            color: var(--bs-primary);
+            font-weight: 600;
+        }
+
+    .pay-step {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        color: var(--bs-secondary-color);
+        font-size: .85rem;
+    }
+
+        .pay-step .dot {
+            width: 22px;
+            height: 22px;
+            border-radius: 50%;
+            border: 1px solid var(--bs-border-color);
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-size: .75rem;
+        }
+
+        .pay-step.now {
+            color: var(--bs-body-color);
+            font-weight: 600;
+        }
+
+            .pay-step.now .dot {
+                background: var(--bs-primary);
+                border-color: var(--bs-primary);
+                color: #fff;
+            }
+
+        .pay-step.done .dot {
+            background: var(--bs-success);
+            border-color: var(--bs-success);
+            color: #fff;
+        }
+
+    .pay-line {
+        flex: 0 0 24px;
+        height: 1px;
+        background: var(--bs-border-color);
+    }
+
+    .pay-chip {
+        border: 2px solid rgba(var(--bs-primary-rgb), .55);
+        background: transparent;
+        color: inherit;
+        border-radius: 999px;
+        padding: 3px 12px;
+        font-size: .85rem;
+    }
+
+        .pay-chip:hover {
+            border-color: var(--bs-primary);
+        }
+
+        .pay-chip.active {
+            border-color: var(--bs-primary);
+            background: rgba(var(--bs-primary-rgb), .14);
+            color: var(--bs-primary);
+        }
+
+    .pay-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+        gap: 10px;
+    }
+
+    .pay-fee {
+        border: 3px solid rgba(var(--bs-primary-rgb), .55);
+        border-radius: 12px;
+        background: var(--bs-body-bg);
+        display: flex;
+        flex-direction: column;
+    }
+
+        .pay-fee:hover, .pay-fee:focus-within {
+            border-color: var(--bs-primary);
+        }
+
+        .pay-fee.selected {
+            border-color: var(--bs-primary);
+            box-shadow: 0 0 0 3px rgba(var(--bs-primary-rgb), .25);
+        }
+
+        .pay-fee.is-paid {
+            background: var(--bs-success-bg-subtle);
+            border-color: var(--bs-success);
+        }
+
+        .pay-fee.is-closed, .pay-fee.is-hidden {
+            opacity: .6;
+        }
+
+    .pay-pick {
+        border: 0;
+        background: transparent;
+        text-align: left;
+        padding: 10px 12px;
+        width: 100%;
+        color: inherit;
+        flex: 1;
+        border-radius: 9px;
+    }
+
+        .pay-pick:focus-visible {
+            outline: 2px solid var(--bs-primary);
+            outline-offset: -2px;
+        }
+
+    .pay-amt {
+        font-size: 1.15rem;
+        font-weight: 600;
+    }
+
+    .pay-adm > span {
+        white-space: nowrap;
+    }
+
+    .pay-ic {
+        width: 30px;
+        height: 28px;
+        padding: 0;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+    }
+
+    .pay-adm {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        padding: 6px 12px 10px;
+        border-top: 1px dashed var(--bs-border-color);
+        font-size: .8rem;
+        align-items: center;
+    }
+
+    .pay-tbl th {
+        font-weight: 500;
+        color: var(--bs-secondary-color);
+        font-size: .8rem;
+        white-space: nowrap;
+    }
+
+    .pay-tbl td {
+        font-size: .88rem;
+        vertical-align: middle;
+    }
+
+    .pay-no {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 22px;
+        height: 22px;
+        padding: 0 6px;
+        margin-right: 6px;
+        border-radius: 999px;
+        background: var(--bs-secondary-bg);
+        color: var(--bs-secondary-color);
+        font-size: .75rem;
+        font-weight: 600;
+    }
+
+    .pay-dead td {
+        opacity: .55;
+    }
+
+        .pay-dead td[data-no] {
+            text-decoration: none;
+        }
+    /* the grey helper texts of this page are shown in the full text colour (white in dark mode, black in light mode) and a little firmer */
+    .container-fluid .text-secondary, .container-fluid .text-muted, .container-fluid .form-text,
+    .modal .text-secondary, .modal .text-muted, .modal .form-text,
+    .pay-tab, .pay-step, .pay-sum .small {
+        color: var(--bs-body-color) !important;
+    }
+
+    .container-fluid .text-secondary, .container-fluid .text-muted, .container-fluid .form-text,
+    .modal .text-secondary, .modal .text-muted, .modal .form-text, .pay-sum .small, .pay-tab, .pay-step {
+        font-weight: 500;
+    }
+
+        .pay-tab.active {
+            color: var(--bs-primary) !important;
+            font-weight: 700;
+        }
+
+        .pay-step.now {
+            font-weight: 700;
+        }
+
+    .pay-card .form-control::placeholder, .modal .form-control::placeholder {
+        color: var(--bs-body-color);
+        opacity: .6;
+    }
+
+    .pay-card .table > :not(caption) > * > * {
+        color: var(--bs-body-color);
+    }
+
+    .ps-dot {
+        display: inline-block;
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #22c55e;
+        animation: psPulse 1.6s infinite;
+    }
+
+    @@keyframes psPulse {
+        0% {
+            opacity: 1;
+        }
+
+        50% {
+            opacity: .25;
+        }
+
+        100% {
+            opacity: 1;
+        }
+    }
+
+    .ps-bars {
+        display: flex;
+        align-items: flex-end;
+        gap: 3px;
+        height: 110px;
+    }
+
+    .ps-bar {
+        flex: 1 1 0;
+        min-width: 4px;
+        background: rgba(var(--bs-primary-rgb), .75);
+        border-radius: 3px 3px 0 0;
+    }
+
+        .ps-bar.zero {
+            background: rgba(var(--bs-primary-rgb), .15);
+        }
+
+    .ps-track {
+        height: 8px;
+        border-radius: 6px;
+        background: var(--bs-tertiary-bg);
+        overflow: hidden;
+    }
+
+    .ps-fill {
+        height: 100%;
+        background: rgba(var(--bs-primary-rgb), .8);
+    }
+
+    .pay-sum {
+        background: var(--bs-tertiary-bg);
+        border-radius: 10px;
+        padding: 8px 10px;
+    }
+
+        .pay-sum .n {
+            font-size: 1.15rem;
+            font-weight: 600;
+        }
+
+    @@media (min-width: 992px) {
+        .pay-sticky {
+            position: sticky;
+            top: 76px;
+        }
+    }
+</style>
+
+<div class="container-fluid py-3">
+    <div id="payToken">@Html.AntiForgeryToken()</div>
+
+    <div class="row g-3">
+        <div class="col-lg-9">
+            <div class="pay-card p-3">
+                <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+                    <h1 class="h5 mb-0 me-2">Payment</h1>
+                    <button type="button" class="pay-tab active" data-pay-tab="fees">Fees to pay</button>
+                    <button type="button" class="pay-tab" data-pay-tab="mine">My payments</button>
+                    @if (!isAdmin)
+                    {
+                        <button type="button" class="pay-tab" data-pay-tab="stats">Statistics</button>
+                    }
+                    @if (isAdmin)
+                    {
+                        <button type="button" class="pay-tab" data-pay-tab="all">All payments</button>
+                        <button type="button" class="pay-tab" data-pay-tab="stats">Statistics</button>
+                        <span class="ms-auto d-flex gap-2">
+                            <button type="button" class="btn btn-sm btn-outline-primary" id="payAddCash">Record cash</button>
+                            <button type="button" class="btn btn-sm btn-primary" id="payAddFee">+ Add fee</button>
+                        </span>
+                    }
+                </div>
+
+                <div id="payMsg" class="alert d-none py-2" role="status" aria-live="polite"></div>
+
+                <div data-pay-pane="fees">
+                    <div class="d-flex align-items-center gap-2 mb-3 flex-wrap" id="paySteps">
+                        <span class="pay-step now" data-step="1"><span class="dot">1</span>Category</span>
+                        <span class="pay-line"></span>
+                        <span class="pay-step" data-step="2"><span class="dot">2</span>Choose fee</span>
+                        <span class="pay-line"></span>
+                        <span class="pay-step" data-step="3"><span class="dot">3</span>Pay</span>
+                    </div>
+
+                    @if (Model.Fees.Count == 0)
+                    {
+                        <div class="text-secondary py-4 text-center">
+                            @(isAdmin ? "No fee yet. Click \"+ Add fee\" to make the first one." : "No fee is open for payment right now.")
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="d-flex flex-wrap gap-2 mb-3 align-items-center" id="payCats">
+                            <button type="button" class="pay-chip active" data-pay-cat="">All</button>
+                            @foreach (var c in cats)
+                            {
+                                <button type="button" class="pay-chip" data-pay-cat="@c">@c</button>
+                            }
+                            <div class="position-relative ms-auto" style="width:260px;max-width:100%">
+                                <div class="input-group input-group-sm">
+                                    <input type="text" class="form-control" id="payFeeSearch" placeholder="Type or pick a fee..." autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="payFeeList" aria-label="Search fees" />
+                                    <button type="button" class="btn btn-outline-secondary d-inline-flex align-items-center" id="payFeeArrow" tabindex="-1" aria-label="Show the list">
+                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
+                                    </button>
+                                </div>
+                                <div class="list-group shadow" id="payFeeList" role="listbox" style="position:absolute;left:0;right:0;top:100%;z-index:1060;max-height:240px;overflow:auto;display:none"></div>
+                            </div>
+                            <select class="form-select form-select-sm" style="max-width:200px" id="payFeeSort" aria-label="Sort fees">
+                                <option value="">Sort: category, title</option>
+                                <option value="title">Title A to Z</option>
+                                <option value="amtasc">Amount low to high</option>
+                                <option value="amtdesc">Amount high to low</option>
+                                <option value="last">Last date soonest</option>
+                                <option value="new">Newest first</option>
+                            </select>
+                        </div>
+
+                        <div class="pay-grid" id="payGrid">
+                            @foreach (var f in Model.Fees)
+                            {
+                                string cat = string.IsNullOrWhiteSpace(f.Category) ? "Other" : f.Category!;
+                                bool paid = Model.PaidReceipts.ContainsKey(f.Id);
+                                bool waiting = Model.PendingFees.Contains(f.Id);
+                                bool closed = f.LastDate.HasValue && f.LastDate.Value < today;
+                                bool soon = f.LastDate.HasValue && !closed && f.LastDate.Value <= today.AddDays(7);
+                                string state = paid ? "paid" : waiting ? "waiting" : closed ? "closed" : "open";
+                                string cls = (paid ? " is-paid" : "") + (closed && !paid ? " is-closed" : "") + (!f.IsActive ? " is-hidden" : "");
+                                string last = f.LastDate.HasValue ? f.LastDate.Value.ToString("yyyy-MM-dd") : "";
+                                int paidCount = Model.PaidCounts.TryGetValue(f.Id, out var pc) ? pc : 0;
+
+                                <div class="pay-fee @cls" data-fee="@f.Id" data-cat="@cat" data-title="@f.Title" data-amount="@Num(f.Amount)"
+                                     data-state="@state" data-kind="@f.Kind" data-ref="@(f.RefId?.ToString() ?? "")" data-last="@last"
+                                     data-active="@(f.IsActive ? "1" : "0")" data-receipt="@(paid ? Model.PaidReceipts[f.Id] : "")">
+                                    <button type="button" class="pay-pick" data-pay-pick>
+                                        <div class="d-flex justify-content-between align-items-start gap-2">
+                                            <span class="fw-semibold"><span class="pay-no" data-no></span>@f.Title</span>
+                                            <span class="badge text-bg-light border">@KindText(f.Kind)</span>
+                                        </div>
+                                        <div class="small text-secondary mb-2">@cat</div>
+                                        <div class="pay-amt">@Money(f.Amount) <span class="small text-secondary fw-normal">BDT</span></div>
+                                        <div class="small mt-1">
+                                            @if (paid)
+                                            {
+                                                <span class="text-success">Paid. Receipt @Model.PaidReceipts[f.Id]</span>
+                                            }
+                                            else if (waiting)
+                                            {
+                                                <span class="text-warning-emphasis">Waiting for approval</span>
+                                            }
+                                            else if (closed)
+                                            {
+                                                <span class="text-danger">Closed on @Day(f.LastDate.GetValueOrDefault())</span>
+                                            }
+                                            else if (f.LastDate.HasValue)
+                                            {
+                                                <span class="@(soon ? "text-danger" : "text-secondary")">Last date @Day(f.LastDate.Value)</span>
+                                            }
+                                            else
+                                            {
+                                                <span class="text-secondary">No last date</span>
+                                            }
+                                        </div>
+                                    </button>
+
+                                    @if (isAdmin)
+                                    {
+                                        <div class="pay-adm">
+                                            <span class="text-secondary">@paidCount paid @(f.IsActive ? "" : "- Hidden")</span>
+                                            <span class="ms-auto d-inline-flex gap-1">
+                                                <button type="button" class="btn btn-sm btn-outline-primary pay-ic" data-fee-edit title="Edit" aria-label="Edit fee">
+                                                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9" /><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" /></svg>
+                                                </button>
+                                                @if (f.IsActive)
+                                                {
+                                                    <button type="button" class="btn btn-sm btn-outline-warning pay-ic" data-fee-toggle title="Hide from students" aria-label="Hide from students">
+                                                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" /><path d="M1 1l22 22" /></svg>
+                                                    </button>
+                                                }
+                                                else
+                                                {
+                                                    <button type="button" class="btn btn-sm btn-outline-success pay-ic" data-fee-toggle title="Show to students" aria-label="Show to students">
+                                                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8S1 12 1 12z" /><circle cx="12" cy="12" r="3" /></svg>
+                                                    </button>
+                                                }
+                                                <button type="button" class="btn btn-sm btn-outline-danger pay-ic" data-fee-del title="Delete" aria-label="Delete fee">
+                                                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18" /><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" /><path d="M10 11v6M14 11v6" /><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" /></svg>
+                                                </button>
+                                            </span>
+                                        </div>
+                                    }
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
+
+                @foreach (var pane in panes)
+                {
+                    var rows = pane.Rows;
+
+                    <div data-pay-pane="@pane.Name" class="d-none" data-pay-list>
+                        @if (rows.Count == 0)
+                        {
+                            <div class="text-secondary py-4 text-center">@(pane.Person ? "No payment yet." : "You have no payment yet.")</div>
+                        }
+                        else
+                        {
+                            var rowCats = rows.Select(t => Model.FeeCats.TryGetValue(t.FeeId, out var catA) ? catA : "Other").Distinct().OrderBy(x => x).ToList();
+                            var rowFees = rows.GroupBy(t => t.FeeId)
+                                .Select(g => new { Id = g.Key, Title = g.First().FeeTitle, Cat = Model.FeeCats.TryGetValue(g.Key, out var catB) ? catB : "Other" })
+                                .OrderBy(x => x.Title).ToList();
+                            var rowMethods = rows.Select(t => string.IsNullOrWhiteSpace(t.Method) ? "-" : t.Method!.Trim()).Distinct().OrderBy(x => x).ToList();
+                            bool hasPick = pane.Person && rows.Any(t => t.Source == "manual" && t.Status == "Pending");
+
+                            <div class="d-flex flex-wrap gap-2 mb-2 align-items-center">
+                                <input type="search" class="form-control form-control-sm" style="max-width:210px" data-f="q" placeholder="@(pane.Person ? "Search name, fee, receipt" : "Search fee, receipt")" aria-label="Search payments" />
+                                <select class="form-select form-select-sm" style="max-width:160px" data-f="cat" aria-label="Category">
+                                    <option value="">All categories</option>
+                                    @foreach (var cn in rowCats)
+                                    {
+                                        <option value="@cn">@cn</option>
+                                    }
+                                </select>
+                                <select class="form-select form-select-sm" style="max-width:190px" data-f="fee" aria-label="Course">
+                                    <option value="">All courses</option>
+                                    @foreach (var fx in rowFees)
+                                    {
+                                        <option value="@fx.Id" data-cat="@fx.Cat">@fx.Title</option>
+                                    }
+                                </select>
+                                <select class="form-select form-select-sm" style="max-width:140px" data-f="status" aria-label="Status">
+                                    <option value="">All status</option>
+                                    <option value="Approved">Approved</option>
+                                    <option value="Pending">Waiting</option>
+                                    <option value="Failed">Failed</option>
+                                    <option value="Cancelled">Cancelled</option>
+                                </select>
+                                @if (pane.Person)
+                                {
+                                    <select class="form-select form-select-sm" style="max-width:140px" data-f="method" aria-label="Method">
+                                        <option value="">All methods</option>
+                                        @foreach (var mn in rowMethods)
+                                        {
+                                            <option value="@mn.ToLowerInvariant()">@mn</option>
+                                        }
+                                    </select>
+                                    <input type="date" class="form-control form-control-sm" style="max-width:150px" data-f="from" title="From date" aria-label="From date" />
+                                    <input type="date" class="form-control form-control-sm" style="max-width:150px" data-f="to" title="To date" aria-label="To date" />
+                                }
+                                <select class="form-select form-select-sm" style="max-width:170px" data-f="sort" aria-label="Sort payments">
+                                    <option value="new">Newest first</option>
+                                    <option value="old">Oldest first</option>
+                                    @if (pane.Person)
+                                    {
+                                        <option value="person">Person A to Z</option>
+                                    }
+                                    <option value="fee">Fee A to Z</option>
+                                    <option value="amtdesc">Amount high to low</option>
+                                    <option value="amtasc">Amount low to high</option>
+                                    <option value="status">Status</option>
+                                </select>
+                                <span class="small text-secondary" data-f="count"></span>
+                                @if (pane.Person)
+                                {
+                                    <button type="button" class="btn btn-sm btn-outline-success ms-auto" data-f="excel" title="Excel file of the payments shown here">Excel</button>
+                                }
+                            </div>
+
+                            @if (hasPick)
+                            {
+                                <div class="d-none flex-wrap gap-2 mb-2 align-items-center" data-bulk>
+                                    <span class="small" data-bulk-count></span>
+                                    <button type="button" class="btn btn-sm btn-outline-success" data-bulk-approve>Approve selected</button>
+                                    <button type="button" class="btn btn-sm btn-outline-danger" data-bulk-reject>Reject selected</button>
+                                </div>
+                            }
+
+                            <div class="table-responsive">
+                                <table class="table table-sm pay-tbl align-middle mb-0">
+                                    <thead>
+                                        <tr>
+                                            @if (hasPick)
+                                            {
+                                                <th style="width:28px"><input type="checkbox" data-pick-all aria-label="Select all waiting payments" title="Select all waiting payments shown" /></th>
+                                            }
+                                            <th>No.</th>
+                                            <th>Date</th>
+                                            <th>Receipt</th>
+                                            @if (pane.Person)
+                                            {
+                                                <th>Person</th>
+                                            }
+                                            <th>Fee</th>
+                                            <th class="text-end">Amount</th>
+                                            <th>Method</th>
+                                            <th>Status</th>
+                                            <th></th>
+                                        </tr>
+                                    </thead>
+                                    <tbody data-rows>
+                                        @foreach (var t in rows)
+                                        {
+                                            string rcat = Model.FeeCats.TryGetValue(t.FeeId, out var catC) ? catC : "Other";
+                                            bool counted = t.Status == "Approved" || t.Status == "Pending";
+                                            long ts = new DateTimeOffset(DateTime.SpecifyKind(t.CreatedAt, DateTimeKind.Utc)).ToUnixTimeMilliseconds();
+                                            string haystack = (t.UserName + " " + t.FeeTitle + " " + t.ReceiptNo + " " + t.TranId + " " + t.GatewayRef).ToLowerInvariant();
+
+                                            <tr class="@(counted ? "" : "pay-dead")" data-status="@t.Status" data-count="@(counted ? "1" : "0")" data-cat="@rcat"
+                                                data-feeid="@t.FeeId" data-ts="@ts" data-method="@((string.IsNullOrWhiteSpace(t.Method) ? "-" : t.Method!.Trim()).ToLowerInvariant())" data-person="@t.UserName.ToLowerInvariant()" data-title="@t.FeeTitle.ToLowerInvariant()"
+                                                data-amount="@Num(t.Amount)" data-text="@haystack">
+                                                @if (hasPick)
+                                                {
+                                                    <td>
+                                                        @if (t.Source == "manual" && t.Status == "Pending")
+                                                        {
+                                                            <input type="checkbox" data-pick value="@t.Id" aria-label="Select this payment" />
+                                                        }
+                                                    </td>
+                                                }
+                                                <td class="text-secondary" data-no></td>
+                                                <td>@When(t.CreatedAt)</td>
+                                                <td>@(t.ReceiptNo ?? "-")</td>
+                                                @if (pane.Person)
+                                                {
+                                                    <td>@t.UserName</td>
+                                                }
+                                                <td>@t.FeeTitle</td>
+                                                <td class="text-end">@Money(t.Amount)</td>
+                                                <td>
+                                                    @(t.Method ?? "-")
+                                                    @if (pane.Person && t.Source == "manual")
+                                                    {
+                                                        <div class="small text-secondary">TrxID @t.GatewayRef</div>
+                                                        <div class="small text-secondary">@t.Note</div>
+                                                    }
+                                                </td>
+                                                <td><span class="badge @Pill(t.Status)">@Label(t.Status)</span></td>
+                                                <td class="text-end text-nowrap">
+                                                    @if (t.Status == "Approved" && !string.IsNullOrEmpty(t.ReceiptNo))
+                                                    {
+                                                        <a class="btn btn-sm btn-outline-primary py-0 px-2" href="@Url.Action("Receipt", "Payment", new { id = t.Id })" target="_blank" rel="noopener">Receipt</a>
+                                                    }
+                                                    @if (pane.Person && t.Source == "manual" && t.Status == "Pending")
+                                                    {
+                                                        <button type="button" class="btn btn-sm btn-outline-success py-0 px-2" data-approve-manual="@t.Id">Approve</button>
+                                                        <button type="button" class="btn btn-sm btn-outline-danger py-0 px-2" data-reject-manual="@t.Id">Reject</button>
+                                                    }
+                                                    @if (pane.Person && t.Source == "cash" && t.Status == "Approved")
+                                                    {
+                                                        <button type="button" class="btn btn-sm btn-outline-danger py-0 px-2" data-void="@t.Id">Cancel</button>
+                                                    }
+                                                </td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                            <div class="small text-secondary mt-2">Cancelled and failed payments get no number, so the next payment takes that number.</div>
+                        }
+                    </div>
+                }
+
+                <div data-pay-pane="stats" class="d-none" id="payStats" data-url="@Url.Action("Stats", "Payment")" data-url-xlsx="@Url.Action("ExportExcel", "Payment")">
+                    <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+                        <select class="form-select form-select-sm" style="max-width:180px" id="psRange" aria-label="Time">
+                            <option value="7">Last 7 days</option>
+                            <option value="30" selected>Last 30 days</option>
+                            <option value="90">Last 90 days</option>
+                            <option value="all">All time</option>
+                        </select>
+                        <span class="small text-secondary" id="psLive"><span class="ps-dot"></span> <span id="psLiveText">Loading...</span></span>
+                        <span class="ms-auto d-flex gap-2">
+                            <button type="button" class="btn btn-sm btn-outline-primary" id="psPdf">PDF</button>
+                            <a class="btn btn-sm btn-outline-primary" id="psXlsx" href="@Url.Action("ExportExcel", "Payment")?range=30">Excel</a>
+                        </span>
+                    </div>
+                    <div id="psBody"><div class="text-secondary small">Loading the numbers...</div></div>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-lg-3">
+            <div class="pay-sticky">
+                <div class="pay-card p-3 mb-3" id="payBox" data-url-start="@Url.Action("StartOnline", "Payment")" data-url-tx="@Url.Action("TxState", "Payment")" data-url-manual="@Url.Action("ManualPay", "Payment")">
+                    <div class="fw-semibold mb-2">Your payment</div>
+
+                    <div id="payEmpty" class="small text-secondary">Choose a fee from the list.</div>
+
+                    <div id="payFilled" class="d-none">
+                        <div class="d-flex justify-content-between small"><span class="text-secondary" id="payTitle"></span><span id="payAmount"></span></div>
+                        <div class="d-flex justify-content-between small mt-1"><span class="text-secondary">Gateway charge</span><span>0</span></div>
+                        <hr class="my-2" />
+                        <div class="d-flex justify-content-between fw-semibold"><span>Total</span><span><span id="payTotal"></span> BDT</span></div>
+                        <div class="small mt-2" id="payState"></div>
+
+                        <div id="payForm" class="mt-3" data-recv-bkash="@(Config["Payment:Receive:bkash"])" data-recv-nagad="@(Config["Payment:Receive:nagad"])" data-recv-rocket="@(Config["Payment:Receive:rocket"])" data-recv-upay="@(Config["Payment:Receive:upay"])">
+                            <div class="small fw-semibold mb-1">Pay with</div>
+                            <div class="d-flex flex-wrap gap-1 mb-3" role="radiogroup" aria-label="Payment method">
+                                <input type="radio" class="btn-check" name="payMethod" id="pm-any" value="" autocomplete="off" checked /><label class="btn btn-outline-primary btn-sm" for="pm-any">Any</label>
+                                <input type="radio" class="btn-check" name="payMethod" id="pm-bkash" value="bkash" autocomplete="off" /><label class="btn btn-outline-primary btn-sm" for="pm-bkash">bKash</label>
+                                <input type="radio" class="btn-check" name="payMethod" id="pm-nagad" value="nagad" autocomplete="off" /><label class="btn btn-outline-primary btn-sm" for="pm-nagad">Nagad</label>
+                                <input type="radio" class="btn-check" name="payMethod" id="pm-rocket" value="rocket" autocomplete="off" /><label class="btn btn-outline-primary btn-sm" for="pm-rocket">Rocket</label>
+                                <input type="radio" class="btn-check" name="payMethod" id="pm-upay" value="upay" autocomplete="off" /><label class="btn btn-outline-primary btn-sm" for="pm-upay">Upay</label>
+                                <input type="radio" class="btn-check" name="payMethod" id="pm-card" value="card" autocomplete="off" /><label class="btn btn-outline-primary btn-sm" for="pm-card">Cards</label>
+                                <input type="radio" class="btn-check" name="payMethod" id="pm-bank" value="bank" autocomplete="off" /><label class="btn btn-outline-primary btn-sm" for="pm-bank">Net banking</label>
+                            </div>
+
+                            <div class="small fw-semibold mb-1">From (you)</div>
+                            <div class="mb-2">
+                                <label class="form-label small mb-0" for="payName">Name</label>
+                                <input type="text" class="form-control form-control-sm" id="payName" maxlength="100" autocomplete="name" value="@(User.Identity?.Name ?? "")" />
+                            </div>
+                            <div class="mb-2">
+                                <label class="form-label small mb-0" for="payEmail">Email</label>
+                                <input type="email" class="form-control form-control-sm" id="payEmail" maxlength="100" autocomplete="email" value="@User.FindFirst(System.Security.Claims.ClaimTypes.Email)?.Value" />
+                            </div>
+                            <div class="mb-3">
+                                <label class="form-label small mb-0" for="payPhone">Mobile number</label>
+                                <input type="tel" class="form-control form-control-sm" id="payPhone" maxlength="20" inputmode="numeric" placeholder="01XXXXXXXXX" autocomplete="tel" />
+                                <div class="form-text">The number of the bKash, Nagad or other account you will pay from.</div>
+                            </div>
+
+                            <div class="small fw-semibold mb-1">To (institution)</div>
+                            <div class="mb-2 p-2 rounded border small">
+                                <div class="fw-semibold">@institution</div>
+                                <div class="text-secondary" id="payToFee"></div>
+                            </div>
+
+                            <div id="payManualBox" class="d-none mb-2 p-2 rounded border small">
+                                <div>Send Money (<span id="payManualMethod"></span>) to this number:</div>
+                                <div class="d-flex align-items-center gap-2 my-1">
+                                    <span class="fw-bold fs-6" id="payManualNum"></span>
+                                    <button type="button" class="btn btn-outline-secondary btn-sm py-0" id="payManualCopy">Copy</button>
+                                </div>
+                                <div>Amount: <b><span id="payManualAmt"></span> BDT</b></div>
+                                <ol class="ps-3 mb-0 mt-1">
+                                    <li>Open your app and choose Send Money.</li>
+                                    <li>Send exactly this amount to the number above.</li>
+                                    <li>Write the Transaction ID (TrxID) below.</li>
+                                </ol>
+                            </div>
+
+                            <div id="payTrxBox" class="d-none mb-2">
+                                <label class="form-label small mb-0" for="payTrx">Transaction ID (TrxID)</label>
+                                <input type="text" class="form-control form-control-sm text-uppercase" id="payTrx" maxlength="20" autocomplete="off" placeholder="For example 9A1B2C3D4E" />
+                            </div>
+
+                            <button type="button" class="btn btn-link btn-sm p-0 mb-2 d-none" id="payUseGateway">Pay through the secure gateway instead</button>
+                        </div>
+
+                        <button type="button" class="btn btn-primary w-100 mt-2" id="payNow">Pay now</button>
+                    </div>
+
+                    <div class="small text-secondary mt-2">We never ask for your PIN, password or card number here. You type them only on the secure payment window.</div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+@if (isAdmin)
+{
+    <div class="modal fade" id="payFeeModal" tabindex="-1" aria-labelledby="payFeeTitle" aria-hidden="true">
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h2 class="modal-title h5" id="payFeeTitle">Add fee</h2>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <input type="hidden" id="pfId" value="0" />
+
+                    <label class="form-label small" for="pfKind">This fee is for</label>
+                    <select class="form-select mb-2" id="pfKind">
+                        <option value="course">A course</option>
+                        <option value="event">An activity (event)</option>
+                        <option value="other">Something else</option>
+                    </select>
+
+                    <label class="form-label small" for="pfCat">Category</label>
+                    <select class="form-select mb-2" id="pfCat">
+                        <option value="">All categories</option>
+                        @foreach (var cn in Model.Categories)
+                        {
+                            <option value="@cn">@cn</option>
+                        }
+                    </select>
+
+                    <div id="pfCourseBox">
+                        <label class="form-label small" for="pfCourse">Course</label>
+                        <select class="form-select mb-2" id="pfCourse">
+                            <option value="">Choose a course</option>
+                            @foreach (var c in Model.Courses)
+                            {
+                                <option value="@c.Id" data-cat="@c.Category" data-title="@c.Title" data-amount="@(c.Amount > 0 ? Num(c.Amount) : "")">@c.Title (@c.Category)</option>
+                            }
+                        </select>
+                    </div>
+
+                    <div id="pfEventBox" class="d-none">
+                        <label class="form-label small" for="pfEvent">Activity</label>
+                        <select class="form-select mb-2" id="pfEvent">
+                            <option value="">Choose an activity</option>
+                            @foreach (var c in Model.Events)
+                            {
+                                <option value="@c.Id" data-cat="@c.Category" data-title="@c.Title" data-amount="">@c.Title (@c.Category)</option>
+                            }
+                        </select>
+                    </div>
+
+                    <label class="form-label small" for="pfTitle">Title</label>
+                    <input type="text" class="form-control mb-2" id="pfTitle" maxlength="150" />
+
+                    <div class="row g-2">
+                        <div class="col-6">
+                            <label class="form-label small" for="pfAmount">Amount (BDT)</label>
+                            <input type="number" class="form-control" id="pfAmount" min="1" step="0.01" />
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label small" for="pfLast">Last date (optional)</label>
+                            <input type="date" class="form-control" id="pfLast" />
+                        </div>
+                    </div>
+
+                    <div class="form-check mt-3">
+                        <input class="form-check-input" type="checkbox" id="pfActive" checked />
+                        <label class="form-check-label" for="pfActive">Shown to students</label>
+                    </div>
+
+                    <div class="small text-danger mt-2" id="pfErr" aria-live="polite"></div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+                    <button type="button" class="btn btn-primary" id="pfSave">Save</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal fade" id="payCashModal" tabindex="-1" aria-labelledby="payCashTitle" aria-hidden="true">
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h2 class="modal-title h5" id="payCashTitle">Record a cash payment</h2>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <label class="form-label small" for="cmFee">Fee</label>
+                    <select class="form-select mb-2" id="cmFee">
+                        <option value="">Choose a fee</option>
+                        @foreach (var f in Model.Fees)
+                        {
+                            <option value="@f.Id">@f.Title (@Money(f.Amount) BDT)</option>
+                        }
+                    </select>
+
+                    <label class="form-label small" for="cmUser">Person</label>
+                    <select class="form-select mb-2" id="cmUser">
+                        <option value="">Choose a person</option>
+                        @foreach (var u in Model.People)
+                        {
+                            <option value="@u.Id">@u.Name</option>
+                        }
+                    </select>
+
+                    <label class="form-label small" for="cmNote">Note (optional)</label>
+                    <input type="text" class="form-control" id="cmNote" maxlength="200" />
+
+                    <div class="small text-secondary mt-2">The payment is approved at once and gets a receipt number.</div>
+                    <div class="small text-danger mt-2" id="cmErr" aria-live="polite"></div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+                    <button type="button" class="btn btn-primary" id="cmSave">Save</button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@section Scripts {
+    <script src="~/js/payment.js" asp-append-version="true"></script>
+    <script src="~/js/payment-online.js" asp-append-version="true"></script>
+    <script src="~/js/payment-stats.js" asp-append-version="true"></script>
+}

@@ -1,0 +1,319 @@
+﻿@model ASPDOTNET.Models.AppUser
+
+@{
+    ViewData["Title"] = "My Profile";
+
+    bool isAdmin = (bool)(ViewBag.IsAdmin ?? false);
+    string? avatarUrl = ViewBag.AvatarUrl as string;
+    string initial = string.IsNullOrWhiteSpace(Model.FullName) ? "?" : Model.FullName.Trim().Substring(0, 1).ToUpperInvariant();
+    var joined = Model.CreatedAt.ToLocalTime();
+    int days = Math.Max(0, (int)(DateTime.UtcNow - Model.CreatedAt.ToUniversalTime()).TotalDays);
+
+    string roleText = Model.Role switch
+    {
+        "Admin" => "Full access: manage Home content, categories and view every summary.",
+        "Teacher" => "Teacher account: view the website and its published content.",
+        _ => "Student account: view the website and its published content."
+    };
+}
+
+<style>
+    .profile-page {
+        max-width: 1100px;
+        padding: 26px 12px 50px;
+    }
+
+    .profile-card {
+        overflow: hidden;
+        border: 3px solid rgba(var(--bs-primary-rgb), .55);
+        border-radius: 18px;
+        background: var(--bs-body-bg);
+    }
+
+    .profile-head {
+        display: flex;
+        align-items: center;
+        gap: 22px;
+        flex-wrap: wrap;
+        padding: 26px;
+        background: linear-gradient(120deg, rgba(var(--bs-primary-rgb), .2), rgba(var(--bs-primary-rgb), .05));
+        border-bottom: 3px solid rgba(var(--bs-primary-rgb), .35);
+    }
+
+    .profile-avatar {
+        display: flex;
+        flex: 0 0 96px;
+        width: 96px;
+        height: 96px;
+        align-items: center;
+        justify-content: center;
+        border-radius: 50%;
+        background: var(--bs-primary);
+        color: #fff;
+        font-size: 44px;
+        font-weight: 800;
+        overflow: hidden;
+    }
+
+        .profile-avatar img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+
+    .photo-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 14px;
+    }
+
+    .photo-option {
+        border: 2px solid var(--bs-border-color);
+        border-radius: 12px;
+        padding: 14px;
+    }
+
+        .photo-option h4 {
+            margin: 0 0 10px;
+            font-size: 15px;
+            font-weight: 800;
+        }
+
+    @@media (max-width: 767px) {
+        .photo-grid {
+            grid-template-columns: 1fr;
+        }
+    }
+
+    .profile-name {
+        margin: 0 0 6px;
+        font-size: 28px;
+        font-weight: 800;
+        overflow-wrap: anywhere;
+    }
+
+    .profile-email {
+        margin: 0 0 10px;
+        color: var(--bs-secondary-color);
+        overflow-wrap: anywhere;
+    }
+
+    .role-badge {
+        display: inline-block;
+        padding: 4px 14px;
+        border-radius: 999px;
+        background: var(--bs-primary);
+        color: #fff;
+        font-size: 13px;
+        font-weight: 800;
+    }
+
+    .profile-body {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 18px;
+        padding: 22px;
+    }
+
+    .profile-box {
+        border: 3px solid rgba(var(--bs-primary-rgb), .35);
+        border-radius: 14px;
+        padding: 18px;
+    }
+
+        .profile-box h3 {
+            margin: 0 0 12px;
+            font-size: 13px;
+            font-weight: 800;
+            letter-spacing: 1px;
+            text-transform: uppercase;
+            color: var(--bs-secondary-color);
+        }
+
+    .profile-row {
+        display: flex;
+        justify-content: space-between;
+        gap: 14px;
+        padding: 9px 0;
+        border-bottom: 1px solid var(--bs-border-color);
+    }
+
+        .profile-row:last-child {
+            border-bottom: 0;
+        }
+
+        .profile-row span {
+            color: var(--bs-secondary-color);
+        }
+
+        .profile-row strong {
+            text-align: right;
+            overflow-wrap: anywhere;
+        }
+
+    .profile-stats {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 12px;
+    }
+
+    .profile-stat {
+        padding: 14px;
+        border-radius: 12px;
+        color: #fff;
+    }
+
+        .profile-stat b {
+            display: block;
+            font-size: 30px;
+            line-height: 1.1;
+        }
+
+        .profile-stat small {
+            font-size: 13px;
+        }
+
+    .profile-actions {
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+        padding: 0 22px 24px;
+    }
+
+    @@media (max-width: 767px) {
+        .profile-body {
+            grid-template-columns: 1fr;
+        }
+    }
+</style>
+
+<div class="container profile-page">
+    <div class="profile-card" id="profileView">
+
+        <div class="profile-head">
+            <div class="profile-avatar">
+                @if (!string.IsNullOrEmpty(avatarUrl))
+                {
+                    <img src="@avatarUrl" alt="Profile picture" />
+                }
+                else
+                {
+                    @initial
+                }
+            </div>
+
+            <div>
+                <h1 class="profile-name">@Model.FullName</h1>
+                <p class="profile-email">@Model.Email</p>
+                <span class="role-badge">@Model.Role</span>
+            </div>
+
+            <button type="button"
+                    class="btn btn-warning ms-auto pdf-hide"
+                    data-home-pdf="profile"
+                    title="Download PDF"
+                    aria-label="Download profile PDF"
+                    style="color:#fff;background:#ea580c;border-color:#ea580c">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6M10 9h2" /></svg>
+                PDF
+            </button>
+        </div>
+
+        <div class="profile-body">
+
+            <div class="profile-box">
+                <h3>Account information</h3>
+
+                <div class="profile-row"><span>Full name</span><strong>@Model.FullName</strong></div>
+                <div class="profile-row"><span>Email address</span><strong>@Model.Email</strong></div>
+                <div class="profile-row"><span>Account type</span><strong>@Model.Role</strong></div>
+                <div class="profile-row"><span>Member since</span><strong>@joined.ToString("dd MMM yyyy")</strong></div>
+                <div class="profile-row"><span>Days with us</span><strong>@days</strong></div>
+                <div class="profile-row"><span>Account ID</span><strong>#@Model.Id</strong></div>
+            </div>
+
+            <div class="profile-box">
+                <h3>Your access</h3>
+                <p class="mb-3">@roleText</p>
+
+                <div class="profile-row"><span>Signed in as</span><strong>@User.Identity?.Name</strong></div>
+                <div class="profile-row"><span>Session</span><strong>Active</strong></div>
+
+                @if (isAdmin)
+                {
+                    <div class="profile-row"><span>Registered users</span><strong>@ViewBag.TotalUsers</strong></div>
+                }
+            </div>
+
+            <div class="profile-box pdf-hide" style="grid-column: 1 / -1">
+                <h3>Profile picture</h3>
+
+                @if (TempData["PhotoOk"] != null)
+                {
+                    <div class="alert alert-success py-2">@TempData["PhotoOk"]</div>
+                }
+
+                @if (TempData["PhotoError"] != null)
+                {
+                    <div class="alert alert-danger py-2">@TempData["PhotoError"]</div>
+                }
+
+                <div class="photo-grid">
+                    <form asp-controller="Profile" asp-action="UploadPhoto" method="post" enctype="multipart/form-data" class="photo-option">
+                        <h4>From this device</h4>
+                        <input type="file" name="photo" class="form-control mb-2" accept="image/png,image/jpeg,image/gif,image/webp" required />
+                        <div class="small text-muted mb-2">JPG, PNG, GIF or WEBP, up to 2 MB.</div>
+                        <button type="submit" class="btn btn-primary btn-sm">Upload picture</button>
+                    </form>
+
+                    <form asp-controller="Profile" asp-action="UrlPhoto" method="post" class="photo-option">
+                        <h4>From a web address (URL)</h4>
+                        <input type="url" name="imageUrl" class="form-control mb-2" maxlength="500" placeholder="https://example.com/photo.jpg" required />
+                        <div class="small text-muted mb-2">Paste the full address of a picture.</div>
+                        <button type="submit" class="btn btn-primary btn-sm">Use this address</button>
+                    </form>
+                </div>
+
+                @if (!string.IsNullOrEmpty(avatarUrl))
+                {
+                    <form asp-controller="Profile" asp-action="RemovePhoto" method="post" class="mt-3">
+                        <button type="submit" class="btn btn-outline-danger btn-sm">Remove picture</button>
+                    </form>
+                }
+            </div>
+
+            <div class="profile-box" style="grid-column: 1 / -1">
+                <h3>Website summary (Home)</h3>
+
+                <div class="profile-stats" style="grid-template-columns: repeat(@(isAdmin ? 4 : 3), minmax(0, 1fr))">
+                    <div class="profile-stat" style="background:#2563eb"><b>@ViewBag.Categories</b><small>Navigation points</small></div>
+                    <div class="profile-stat" style="background:#16a34a"><b>@ViewBag.Published</b><small>Published items</small></div>
+
+                    @if (isAdmin)
+                    {
+                        <div class="profile-stat" style="background:#7c3aed"><b>@ViewBag.Drafts</b><small>Draft items</small></div>
+                    }
+
+                    <div class="profile-stat" style="background:#0d9488">
+                        <b>@(ViewBag.LastUpdate != null ? ((DateTime)ViewBag.LastUpdate).ToLocalTime().ToString("dd MMM") : "-")</b>
+                        <small>Last update</small>
+                    </div>
+                </div>
+            </div>
+
+        </div>
+
+        <div class="profile-actions pdf-hide">
+            <a class="btn btn-primary" asp-controller="Home" asp-action="Index">Back to Home</a>
+
+            <form asp-controller="Account" asp-action="Logout" method="post" class="m-0">
+                <button type="submit" class="btn btn-outline-danger">Logout</button>
+            </form>
+        </div>
+
+    </div>
+</div>
+
+@section Scripts {
+    <script src="~/js/home-pdf.js" asp-append-version="true"></script>
+}

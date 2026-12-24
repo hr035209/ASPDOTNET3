@@ -1,0 +1,1690 @@
+﻿@model ASPDOTNET.Models.ActivityPageVm
+@{
+    ViewData["Title"] = "Activity";
+    bool isAdmin = Model.IsAdmin;
+
+    // the fields of the "Add activity" form (an Admin can rename, hide and add them)
+    string L(string key) => Model.Fields.FirstOrDefault(x => x.BuiltIn && x.Key == key)?.Label ?? key;
+    bool Hide(string key) => Model.Fields.Any(x => x.BuiltIn && x.Key == key && x.Hidden);
+    var customFields = Model.Fields.Where(x => !x.BuiltIn && !x.Hidden).ToList();
+
+    var typeNames = Model.Types.Select(t => t.Name).ToList();
+    string[] palette = { "#2563eb", "#16a34a", "#7c3aed", "#0d9488", "#db2777", "#ea580c", "#4f46e5", "#ca8a04" };
+    var partnerKinds = Model.PartnerKinds.Select(k => k.Name).ToList();
+
+    // a kind name as a word without spaces (used by the filter)
+    string Slug(string s) => s.Trim().ToLowerInvariant().Replace(" ", "_");
+    string[] partnerRoles = { "Host", "Co-organizer", "Sponsor", "Supporter" };
+
+    // an activity with no type, or whose type no longer exists, is shown under "Other"
+    bool IsOther(ASPDOTNET.Models.ActivityItem x) => string.IsNullOrWhiteSpace(x.Type) ||
+        !typeNames.Any(a => string.Equals(a, x.Type, StringComparison.OrdinalIgnoreCase));
+    bool hasOther = Model.Items.Any(IsOther);
+
+    var today = DateTime.Now.Date;
+
+    // upcoming, running or completed: worked out from the dates
+    string SizeText(long b) => b >= 1024 * 1024 ? (b / 1048576.0).ToString("0.#") + " MB" : Math.Max(1, b / 1024) + " KB";
+
+    string StatusOf(ASPDOTNET.Models.ActivityItem x)
+    {
+        var end = (x.EndDate ?? x.StartDate).Date;
+
+        if (x.StartDate.Date > today) return "upcoming";
+
+        return end >= today ? "running" : "completed";
+    }
+
+    string AudienceText(string? a) => a == "student" ? "Students" : a == "teacher" ? "Teachers" : "Everyone";
+
+    string DateText(ASPDOTNET.Models.ActivityItem x) =>
+        x.EndDate.HasValue && x.EndDate.Value.Date != x.StartDate.Date
+            ? x.StartDate.ToString("dd MMM yyyy") + " to " + x.EndDate.Value.ToString("dd MMM yyyy")
+            : x.StartDate.ToString("dd MMM yyyy");
+
+    // why this person cannot apply (empty = can apply)
+    string ClosedReason(ASPDOTNET.Models.ActivityItem x, int approved)
+    {
+        if (Model.UserRole != "student" && Model.UserRole != "teacher") return "Only students and teachers can apply.";
+        if (StatusOf(x) == "completed") return "This activity has finished.";
+        if (x.Deadline.HasValue && x.Deadline.Value.Date < today) return "The last day to apply has passed.";
+        if (x.Audience == "student" && Model.UserRole != "student") return "Only students can join this activity.";
+        if (x.Audience == "teacher" && Model.UserRole != "teacher") return "Only teachers can join this activity.";
+        if (x.Seats.HasValue && approved >= x.Seats.Value) return "No seats left.";
+
+        return "";
+    }
+
+    int archivedCount = Model.Items.Count(x => x.IsArchived);
+
+    // Makes a typed link usable: adds https:// when it is missing; site paths (/uploads/..) stay as they are.
+    string NormalizeLink(string? url)
+    {
+        url = (url ?? "").Trim().Trim('"', '\'');
+
+        if (url.Length == 0)
+            return "";
+
+        if (url.StartsWith("//"))
+            url = "https:" + url;
+        else if (url.StartsWith("/"))
+            return url;
+        else if (!System.Text.RegularExpressions.Regex.IsMatch(url, @"^[a-zA-Z][a-zA-Z0-9+.\-]*://"))
+            url = "https://" + url;
+
+        return Uri.TryCreate(url, UriKind.Absolute, out var nUri) &&
+               (nUri.Scheme == Uri.UriSchemeHttp || nUri.Scheme == Uri.UriSchemeHttps)
+            ? url
+            : "";
+    }
+}
+
+<link rel="stylesheet" href="~/css/course-content.css" asp-append-version="true" />
+
+<style>
+    .act-kindchip {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 3px 8px 3px 3px;
+        border: 3px solid rgba(var(--bs-primary-rgb), .55);
+        border-radius: 999px;
+        background: var(--bs-body-bg);
+    }
+
+        .act-kindchip:hover, .act-kindchip:has(.group-chip.active) {
+            border-color: var(--bs-primary);
+        }
+
+        .act-kindchip:has(.group-chip.active) {
+            background: var(--bs-primary);
+            color: #fff;
+        }
+
+        .act-kindchip .group-chip {
+            border: 0;
+            background: transparent;
+            color: inherit;
+            padding: 3px 8px 3px 13px;
+        }
+
+    .act-kbtn {
+        border: 1px solid currentColor;
+        background: transparent;
+        color: inherit;
+        border-radius: 50%;
+        width: 22px;
+        height: 22px;
+        line-height: 1;
+        font-size: .72rem;
+        padding: 0;
+        opacity: .85;
+    }
+
+        .act-kbtn:hover {
+            opacity: 1;
+        }
+
+    .act-kdel {
+        color: #dc3545;
+    }
+
+    .act-kindchip:has(.group-chip.active) .act-kdel {
+        color: #fff;
+    }
+
+    .act-kadd {
+        border-style: dashed;
+    }
+
+    .act-sum {
+        margin-top: 14px;
+        padding-top: 10px;
+        border-top: 1px solid rgba(var(--bs-primary-rgb), .3);
+    }
+
+    .act-sum-title {
+        font-weight: 800;
+        margin: 0 0 8px;
+        overflow-wrap: anywhere;
+    }
+
+    .act-stats {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+    }
+
+    .act-stat {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        padding: 6px 8px;
+        border: 2px solid rgba(var(--bs-primary-rgb), .4);
+        border-radius: 12px;
+        background: var(--bs-body-bg);
+        color: var(--bs-body-color);
+        line-height: 1.2;
+    }
+
+        .act-stat b {
+            font-size: 1.25rem;
+        }
+
+        .act-stat span {
+            font-size: .75rem;
+            color: var(--bs-secondary-color);
+            font-weight: 700;
+        }
+
+    button.act-stat:hover {
+        border-color: var(--bs-primary);
+    }
+
+    .act-stat-static {
+        cursor: default;
+    }
+
+    .act-d-notice {
+        padding: 4px 8px;
+        margin: 0 0 4px;
+        border-left: 3px solid #eab308;
+        background: rgba(234, 179, 8, .12);
+        border-radius: 0 6px 6px 0;
+    }
+
+        .act-d-notice small {
+            opacity: .7;
+            margin-right: 6px;
+        }
+
+    .act-d-file {
+        margin: 0 0 3px;
+    }
+
+    .act-xbtn {
+        border: 0;
+        background: transparent;
+        color: #dc3545;
+        font-weight: 800;
+        padding: 0 6px;
+        cursor: pointer;
+    }
+
+    a.crs-catname {
+        display: block;
+        text-decoration: none;
+    }
+
+    .ff-label-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+    }
+
+        .ff-label-row .crs-cat-btn {
+            background: transparent;
+            border: 0;
+            padding: 0 4px;
+            line-height: 1;
+            cursor: pointer;
+            color: var(--bs-primary);
+        }
+
+        .ff-label-row .crs-cat-del {
+            color: #dc3545;
+        }
+
+    /* the activity cards: a picture on top, the facts under it */
+    #contentCards.act-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, var(--act-card, 200px));
+        justify-content: start;
+        gap: 10px;
+    }
+
+    #contentCards .act-card {
+        display: flex;
+        flex-direction: column;
+        height: auto;
+        min-height: 0;
+        overflow: hidden;
+    }
+
+        #contentCards .act-card .cc-media {
+            position: relative;
+            aspect-ratio: 16 / 9;
+            height: auto;
+            overflow: hidden;
+            flex: none;
+        }
+
+            #contentCards .act-card .cc-media img {
+                position: absolute;
+                inset: 0;
+                width: 100%;
+                height: 100%;
+                object-fit: cover;
+            }
+
+        #contentCards .act-card .cc-body {
+            flex: 1 1 auto;
+            padding: 10px 12px;
+            gap: 6px;
+            display: flex;
+            flex-direction: column;
+        }
+
+        #contentCards .act-card .cc-title {
+            font-size: 16px;
+            -webkit-line-clamp: 2;
+        }
+
+    .act-badges {
+        position: absolute;
+        left: 8px;
+        right: 8px;
+        bottom: 8px;
+        display: flex;
+        justify-content: space-between;
+        gap: 6px;
+        z-index: 2;
+    }
+
+    .act-type, .act-status {
+        padding: 2px 9px;
+        border-radius: 99px;
+        font-size: 11px;
+        font-weight: 800;
+        background: rgba(255,255,255,.92);
+        color: #1f2937;
+    }
+
+        .act-status.st-upcoming {
+            background: #E6F1FB;
+            color: #0C447C;
+        }
+
+        .act-status.st-running {
+            background: #EAF3DE;
+            color: #27500A;
+        }
+
+        .act-status.st-completed {
+            background: #EFEFEF;
+            color: #444;
+        }
+
+    .act-meta {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px 12px;
+        font-size: .82rem;
+        color: var(--bs-secondary-color);
+    }
+
+    .act-partners {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+    }
+
+    .act-chip {
+        padding: 1px 8px;
+        border-radius: 99px;
+        font-size: 11px;
+        font-weight: 700;
+        background: rgba(var(--bs-primary-rgb), .14);
+    }
+
+    .act-apply {
+        align-self: flex-start;
+        padding: 1px 8px;
+        border-radius: 6px;
+        font-size: 11px;
+        font-weight: 800;
+        background: rgba(220, 38, 38, .14);
+        color: #dc2626;
+    }
+
+    #contentCards .act-card .cc-actions {
+        margin-top: auto;
+    }
+
+    #contentCards .act-card .cc-desc, #contentCards .act-card .cc-info, #contentCards .act-card .cc-video {
+        display: none;
+    }
+
+    /* smaller cards: the square shape stays (1 / 1), only the inside is tighter. Change 200px above (--act-card) to size them: the cards keep exactly that width. */
+    #contentCards .act-card:not(.expanded) .cc-body {
+        padding: 6px 9px 7px;
+        gap: 3px;
+    }
+
+    #contentCards .act-card:not(.expanded) .cc-title {
+        font-size: 13.5px;
+        line-height: 1.25;
+        -webkit-line-clamp: 1;
+    }
+
+    #contentCards .act-card:not(.expanded) .cc-initial {
+        font-size: 30px;
+    }
+
+    #contentCards .act-card:not(.expanded) .act-meta {
+        font-size: .7rem;
+        gap: 1px 8px;
+    }
+
+    #contentCards .act-card:not(.expanded) .act-type, #contentCards .act-card:not(.expanded) .act-status {
+        padding: 1px 7px;
+        font-size: 10px;
+    }
+
+    #contentCards .act-card:not(.expanded) .act-badges {
+        left: 6px;
+        right: 6px;
+        bottom: 6px;
+    }
+
+    #contentCards .act-card:not(.expanded) .act-apply, #contentCards .act-card:not(.expanded) .act-mine, #contentCards .act-card:not(.expanded) .act-chip {
+        padding: 0 6px;
+        font-size: 10px;
+    }
+
+    #contentCards .act-card:not(.expanded) .cc-actions {
+        gap: 3px;
+        padding-top: 2px;
+        flex-wrap: nowrap;
+    }
+
+        #contentCards .act-card:not(.expanded) .cc-actions .icon-btn.sm {
+            width: 25px;
+            height: 25px;
+            font-size: 12px;
+            flex: none;
+        }
+
+    .act-mine {
+        align-self: flex-start;
+        padding: 1px 8px;
+        border-radius: 6px;
+        font-size: 11px;
+        font-weight: 800;
+    }
+
+        .act-mine.mine-pending {
+            background: rgba(234, 179, 8, .22);
+            color: #a16207;
+        }
+
+        .act-mine.mine-approved {
+            background: rgba(22, 163, 74, .2);
+            color: #15803d;
+        }
+
+        .act-mine.mine-rejected {
+            background: rgba(220, 38, 38, .15);
+            color: #dc2626;
+        }
+
+    .icon-btn[data-act-applicants] {
+        position: relative;
+    }
+
+        .icon-btn[data-act-applicants] .act-n {
+            position: absolute;
+            top: -6px;
+            right: -6px;
+            min-width: 16px;
+            height: 16px;
+            padding: 0 4px;
+            border-radius: 99px;
+            background: #dc2626;
+            color: #fff;
+            font-size: 10px;
+            line-height: 16px;
+            text-align: center;
+            font-weight: 800;
+        }
+
+    #actApplicants th {
+        white-space: nowrap;
+    }
+
+    #actApplicants td {
+        vertical-align: top;
+    }
+
+    /* the detail text: hidden on the page, shown in the window and in the PDF */
+    .act-detail {
+        display: none;
+    }
+
+    .act-card.expanded .act-detail {
+        display: block;
+        font-size: 12px;
+        overflow-wrap: anywhere;
+    }
+
+    .act-card.expanded {
+        aspect-ratio: auto;
+    }
+
+        .act-card.expanded .act-detail img {
+            display: none;
+        }
+
+    /* the detail window */
+    #actViewer .act-d-img {
+        width: 100%;
+        max-height: 320px;
+        object-fit: cover;
+        border-radius: 10px;
+        margin-bottom: 12px;
+    }
+
+    #actViewer .act-d-desc {
+        white-space: pre-line;
+        overflow-wrap: anywhere;
+        margin: 10px 0;
+    }
+
+    #actViewer table {
+        width: 100%;
+    }
+
+    #actViewer th {
+        width: 38%;
+        color: var(--bs-secondary-color);
+        font-weight: 700;
+        padding: 5px 8px 5px 0;
+        vertical-align: top;
+    }
+
+    #actViewer td {
+        padding: 5px 0;
+        overflow-wrap: anywhere;
+    }
+
+    #actViewer .act-d-partner {
+        padding: 8px 10px;
+        border: 1px solid var(--bs-border-color);
+        border-radius: 8px;
+        margin-bottom: 6px;
+    }
+
+        #actViewer .act-d-partner small {
+            color: var(--bs-secondary-color);
+        }
+
+    /* the partner rows of the form */
+    .act-prow {
+        border: 2px solid var(--bs-border-color);
+        border-radius: 10px;
+        padding: 8px;
+        margin-bottom: 8px;
+    }
+
+        .act-prow .row {
+            --bs-gutter-x: .5rem;
+            --bs-gutter-y: .4rem;
+        }
+
+    /* the right box (calendar) is wider than on the other pages */
+    @@media (min-width: 1200px) {
+        .crs-grid {
+            grid-template-columns: 250px minmax(0, 1fr) 270px;
+        }
+    }
+
+    @@media (min-width: 768px) and (max-width: 1199.98px) {
+        .crs-grid {
+            grid-template-columns: minmax(0, 1fr) 270px;
+        }
+    }
+
+    /* calendar (same look as the calendar of the HOME page) */
+    .cal-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 8px;
+        font-weight: 800;
+        font-size: 14px;
+    }
+
+    .cal-nav {
+        width: 28px;
+        height: 28px;
+        border: 2px solid rgba(var(--bs-primary-rgb), .5);
+        border-radius: 8px;
+        background: transparent;
+        color: var(--bs-body-color);
+        line-height: 1;
+        cursor: pointer;
+    }
+
+        .cal-nav:hover {
+            border-color: var(--bs-primary);
+            color: var(--bs-primary);
+        }
+
+    .cal-month {
+        flex: 1;
+        min-width: 0;
+        margin: 0 6px;
+        border-width: 2px;
+    }
+
+    .cal-year-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 8px;
+        font-size: 12px;
+        font-weight: 800;
+    }
+
+        .cal-year-row input {
+            flex: 1;
+            min-width: 0;
+            border-width: 2px;
+            text-align: center;
+        }
+
+    .cal-grid {
+        display: grid;
+        grid-template-columns: repeat(7, 1fr);
+        gap: 3px;
+        text-align: center;
+        font-size: 12px;
+    }
+
+        .cal-grid .dow {
+            font-weight: 800;
+            color: var(--bs-secondary-color);
+            padding: 3px 0;
+        }
+
+        .cal-grid .day {
+            position: relative;
+            padding: 5px 0;
+            border: 0;
+            border-radius: 8px;
+            background: transparent;
+            color: inherit;
+            font: inherit;
+            cursor: pointer;
+        }
+
+            .cal-grid .day:hover {
+                background: rgba(var(--bs-primary-rgb), .15);
+            }
+
+            .cal-grid .day.blank {
+                visibility: hidden;
+                cursor: default;
+            }
+
+            .cal-grid .day.today {
+                background: var(--bs-primary);
+                color: #fff;
+                font-weight: 800;
+            }
+
+            .cal-grid .day.selected {
+                outline: 2px solid var(--bs-primary);
+                outline-offset: 1px;
+            }
+
+            .cal-grid .day.has-event {
+                font-weight: 800;
+            }
+
+                .cal-grid .day.has-event::after {
+                    content: "";
+                    position: absolute;
+                    left: 50%;
+                    bottom: 2px;
+                    width: 5px;
+                    height: 5px;
+                    margin-left: -2.5px;
+                    border-radius: 50%;
+                    background: #dc2626;
+                }
+
+    .cal-goto {
+        display: flex;
+        gap: 6px;
+        margin-top: 10px;
+    }
+
+        .cal-goto input {
+            flex: 1;
+            min-width: 0;
+            border-width: 2px;
+        }
+
+    .cal-today {
+        padding: 0 12px;
+        border: 2px solid rgba(var(--bs-primary-rgb), .5);
+        border-radius: 8px;
+        background: transparent;
+        color: var(--bs-body-color);
+        font-size: 12px;
+        font-weight: 800;
+        cursor: pointer;
+    }
+
+        .cal-today:hover {
+            border-color: var(--bs-primary);
+            color: var(--bs-primary);
+        }
+
+    .cal-selected {
+        margin-top: 8px;
+        font-size: 12px;
+        color: var(--bs-secondary-color);
+        min-height: 16px;
+    }
+
+    .mem-daybar {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 8px;
+        padding: 6px 10px;
+        border: 2px solid var(--bs-primary);
+        border-radius: 10px;
+        font-weight: 700;
+    }
+</style>
+
+<div class="crs-page" id="crsState">
+    <div class="crs-grid">
+
+        <!-- LEFT: the types -->
+        <aside class="home-panel crs-right crs-own">
+            <div class="panel-head">
+                <span>&#9776;</span>
+                <span>Types</span>
+            </div>
+            <div class="panel-body">
+                <select class="form-select form-select-sm mb-2" id="typeSort" aria-label="Sort the types" title="Sort the types">
+                    <option value="">Sort: Default</option>
+                    <option value="az">A &rarr; Z</option>
+                    <option value="za">Z &rarr; A</option>
+                    <option value="most">Most activities</option>
+                    <option value="recent">Latest activity</option>
+                </select>
+                <div class="crs-catlist">
+                    <div class="crs-catrow act-fixed">
+                        <button type="button" class="crs-catname" data-cat-filter="" title="Show all types">All types</button>
+                    </div>
+
+                    @if (hasOther)
+                    {
+                        <div class="crs-catrow act-fixed">
+                            <button type="button" class="crs-catname" data-cat-filter="__other" title="Show the activities with no type">Other</button>
+                        </div>
+                    }
+
+                    @foreach (var al in Model.Types)
+                    {
+                        <div class="crs-catrow">
+                            <button type="button" class="crs-catname" data-cat-filter="@al.Name.ToLowerInvariant()" title="Show @al.Name">@al.Name</button>
+
+                            @if (isAdmin)
+                            {
+                                <button type="button" class="crs-cat-btn" data-act-type="edit" data-name="@al.Name" title="Rename" aria-label="Rename @al.Name">&#9998;</button>
+                                <button type="button" class="crs-cat-btn crs-cat-del" data-act-type="delete" data-name="@al.Name" title="Delete" aria-label="Delete @al.Name">&#10005;</button>
+                            }
+                        </div>
+                    }
+
+                    @if (!Model.Types.Any())
+                    {
+                        <div class="small text-muted px-1">No type yet.</div>
+                    }
+
+                    @if (isAdmin)
+                    {
+                        <button type="button" class="btn btn-sm btn-primary w-100 mt-2" data-act-type="add">+ Add type</button>
+                    }
+                </div>
+            </div>
+        </aside>
+
+        <!-- MIDDLE: the activities -->
+        <main class="home-panel middle-panel">
+            <div class="panel-head">
+                <span>&#10022;</span>
+                <span>Activity</span>
+            </div>
+
+            <div class="panel-body">
+                <div class="middle-toolbar">
+                    <input type="search" id="homeSearch" class="home-search" placeholder="Search in Activity" aria-label="Search activities" autocomplete="off" />
+
+                    <div class="toolbar-actions">
+                        <button type="button" class="icon-btn icon-pdf" data-home-pdf="list" title="Download PDF of the shown activities" aria-label="Download PDF of the shown activities">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6M10 9h2" /></svg>
+                        </button>
+
+                        <a href="@Url.Action("Export", "Activity")" class="icon-btn icon-csv" title="Download all activities as an Excel (CSV) file" aria-label="Download all activities as an Excel (CSV) file">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10M8 10l4 4 4-4M5 19h14" /></svg>
+                        </a>
+
+                        @if (isAdmin)
+                        {
+                            <button type="button" class="icon-btn icon-add" data-home-action="add" title="Add activity" aria-label="Add activity">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+                            </button>
+
+                            <button type="button" class="icon-btn icon-select" data-select-toggle title="Select activities" aria-label="Select activities">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6l2 2 3-3M4 14l2 2 3-3M12 7h8M12 15h8" /></svg>
+                            </button>
+                        }
+                    </div>
+                </div>
+
+                @if (isAdmin)
+                {
+                    <div class="bulk-bar d-none" id="bulkBar" data-delete-url="@Url.Action("ArchiveMany", "Activity")">
+                        <button type="button" class="rem-chip" id="bulkAll">Select all</button>
+                        <span class="bulk-count" id="bulkCount">0 selected</span>
+                        <button type="button" class="btn btn-danger btn-sm" id="bulkDelete">Archive selected</button>
+                        <button type="button" class="btn btn-outline-success btn-sm" data-bulk-op="publish">Publish</button>
+                        <button type="button" class="btn btn-outline-secondary btn-sm" data-bulk-op="draft">Make draft</button>
+                        <select class="form-select form-select-sm d-inline-block w-auto" id="bulkType" aria-label="Type for the selected activities">
+                            <option value="">No type</option>
+                            @foreach (var al in Model.Types)
+                            {
+                                <option value="@al.Name">@al.Name</option>
+                            }
+                        </select>
+                        <button type="button" class="btn btn-outline-primary btn-sm" data-bulk-op="type">Change type</button>
+                        <button type="button" class="rem-chip" id="bulkCancel">Cancel</button>
+                    </div>
+                }
+
+                <div class="mem-daybar d-none pdf-hide" id="memDayBar">
+                    <span id="memDayText"></span>
+                    <button type="button" class="rem-chip" id="memDayClear">Show all days</button>
+                </div>
+
+                @if (Model.Types.Any() || hasOther)
+                {
+                    <div class="group-chips d-none" id="groupChips" aria-hidden="true">
+                        <button type="button" class="group-chip active" data-group="">All types</button>
+
+                        @foreach (var al in Model.Types)
+                        {
+                            <button type="button" class="group-chip" data-group="@al.Name.ToLowerInvariant()">@al.Name</button>
+                        }
+
+                        @if (hasOther)
+                        {
+                            <button type="button" class="group-chip" data-group="__other">Other</button>
+                        }
+                    </div>
+                }
+
+                @if (Model.Items.Count > 0 || isAdmin)
+                {
+                    <div class="group-chips" id="partnerChips" title="Work together with">
+                        <button type="button" class="group-chip active" data-p="">Any partner</button>
+                        @foreach (var pk in partnerKinds)
+                        {
+                            <span class="act-kindchip">
+                                <button type="button" class="group-chip" data-p="@Slug(pk)">@pk</button>
+
+                                @if (isAdmin)
+                                {
+                                    <button type="button" class="act-kbtn" data-act-kind="edit" data-name="@pk" title="Rename" aria-label="Rename @pk">&#9998;</button>
+                                    <button type="button" class="act-kbtn act-kdel" data-act-kind="delete" data-name="@pk" title="Delete" aria-label="Delete @pk">&#10005;</button>
+                                }
+                            </span>
+                        }
+
+                        @if (isAdmin)
+                        {
+                            <button type="button" class="group-chip act-kadd" data-act-kind="add" title="Add a partner kind">+ Add kind</button>
+                        }
+                    </div>
+                }
+
+                @if (Model.Items.Count > 0)
+                {
+
+                    <div class="group-chips" id="memChips">
+                        <button type="button" class="group-chip active" data-f="">All</button>
+                        <button type="button" class="group-chip" data-f="upcoming">Upcoming</button>
+                        <button type="button" class="group-chip" data-f="running">Running</button>
+                        <button type="button" class="group-chip" data-f="completed">Completed</button>
+                        <button type="button" class="group-chip" data-f="open" title="You can still apply">Open to apply</button>
+                        @if (!isAdmin)
+                        {
+                            <button type="button" class="group-chip" data-f="mine" title="The activities that you applied to">My applications</button>
+                        }
+                        @if (isAdmin)
+                        {
+                            <button type="button" class="group-chip" data-f="draft">Drafts</button>
+                            <button type="button" class="group-chip" data-f="archived">Archived (@archivedCount)</button>
+                        }
+                    </div>
+                }
+
+                @if (Model.Items.Count > 1)
+                {
+                    <div class="sort-row">
+                        <label for="sortSelect">Sort</label>
+                        <select id="sortSelect" class="form-select form-select-sm">
+                            <option value="default">Default</option>
+                            <option value="start-new">Date: newest first</option>
+                            <option value="start-old">Date: oldest first</option>
+                            <option value="soon">Coming soon first</option>
+                            <option value="deadline">Apply by: nearest first</option>
+                            <option value="added-new">Added: newest first</option>
+                            <option value="az">Title A-Z</option>
+                            <option value="za">Title Z-A</option>
+                            @if (isAdmin)
+                            {
+                                <option value="draft">Drafts first</option>
+                            }
+                        </select>
+                    </div>
+                }
+
+                @if (Model.Items.Count > 0)
+                {
+                    <div class="content-cards act-grid" id="contentCards">
+                        @for (int i = 0; i < Model.Items.Count; i++)
+                        {
+                            var m = Model.Items[i];
+                            var initial = string.IsNullOrWhiteSpace(m.Title) ? "?" : m.Title.Trim().Substring(0, 1).ToUpperInvariant();
+                            var mPartners = Model.Partners.TryGetValue(m.Id, out var pTmp) ? pTmp : new List<ASPDOTNET.Models.ActivityPartner>();
+                            string mStatus = StatusOf(m);
+                            string mStatusText = mStatus == "upcoming" ? "Upcoming" : mStatus == "running" ? "Running" : "Completed";
+                            bool mOpen = m.Deadline.HasValue && m.Deadline.Value.Date >= today && mStatus != "completed";
+                            string mKinds = string.Join(" ", mPartners.Select(p => Slug(p.Kind)).Distinct());
+                            string mImage = NormalizeLink(m.ImageUrl);
+                            string mLink = NormalizeLink(m.OnlineLink);
+                            string mTypeText = string.IsNullOrWhiteSpace(m.Type) ? "Other" : m.Type;
+                            var mVals = Model.Values.TryGetValue(m.Id, out var mvTmp) ? mvTmp : new Dictionary<int, string>();
+                            var mCustom = customFields.Where(x => mVals.ContainsKey(x.Id)).Select(x => new { x.Label, Value = mVals[x.Id] }).ToList();
+                            string mJson = System.Text.Json.JsonSerializer.Serialize(mVals.ToDictionary(k => k.Key.ToString(), k => k.Value));
+                            string mPartnersJson = System.Text.Json.JsonSerializer.Serialize(mPartners.Select(p => new { name = p.Name, kind = p.Kind, country = p.Country ?? "", role = p.Role ?? "", site = p.Website ?? "" }));
+                            string mStart = m.StartDate.ToString("yyyy-MM-dd");
+                            string mEnd = m.EndDate.HasValue ? m.EndDate.Value.ToString("yyyy-MM-dd") : "";
+                            string mDeadline = m.Deadline.HasValue ? m.Deadline.Value.ToString("yyyy-MM-dd") : "";
+                            string mEndKey = (m.EndDate ?? m.StartDate).ToString("yyyyMMdd");
+                            string mMine = Model.Mine.TryGetValue(m.Id, out var mnTmp) ? mnTmp.ToLowerInvariant() : "";
+                            int mApproved = Model.Approved.TryGetValue(m.Id, out var apTmp) ? apTmp : 0;
+                            int mApplicants = Model.Applicants.TryGetValue(m.Id, out var apcTmp) ? apcTmp : 0;
+                            var mNotices = Model.Notices.TryGetValue(m.Id, out var ntTmp) ? ntTmp : new List<ASPDOTNET.Models.ActivityNotice>();
+                            var mFiles = Model.Files.TryGetValue(m.Id, out var flTmp) ? flTmp : new List<ASPDOTNET.Models.ActivityFile>();
+                            string mClosed = ClosedReason(m, mApproved);
+                            string mApply = isAdmin ? "admin" : (mMine != "" ? mMine : (mClosed == "" ? "open" : "closed"));
+
+                            <article class="content-card act-card" data-id="@m.Id" data-group="@(IsOther(m) ? "__other" : (m.Type ?? "").Trim().ToLowerInvariant())" data-partners="@mKinds" data-status="@mStatus" data-open="@(mOpen ? "1" : "0")" data-start="@m.StartDate.ToString("yyyyMMdd")" data-end="@mEndKey" data-deadline="@(m.Deadline.HasValue ? m.Deadline.Value.ToString("yyyyMMdd") : "99999999")" data-archived="@(m.IsArchived ? "1" : "0")" data-draft="@(m.IsPublished ? "0" : "1")" data-apply="@mApply" data-apply-note="@mClosed" data-mine="@mMine" data-applicants="@mApplicants" data-seats="@(m.Seats ?? 0)" data-approved="@mApproved" data-pending="@(Model.Pending.TryGetValue(m.Id, out var pdTmp) ? pdTmp : 0)">
+                                <div class="cc-media" style="background:@palette[i % palette.Length]">
+                                    <span class="cc-initial">@initial</span>
+
+                                    @if (mImage.Length > 0)
+                                    {
+                                        <img src="@mImage" alt="@m.Title" loading="lazy" />
+                                    }
+
+                                    @if (isAdmin && m.IsArchived)
+                                    {
+                                        <span class="cc-draft">Archived</span>
+                                    }
+                                    else if (isAdmin && !m.IsPublished)
+                                    {
+                                        <span class="cc-draft">Draft</span>
+                                    }
+
+                                    <div class="act-badges">
+                                        <span class="act-type">@mTypeText</span>
+                                        <span class="act-status st-@mStatus">@mStatusText</span>
+                                    </div>
+                                </div>
+
+                                <div class="cc-body">
+                                    <h3 class="cc-title">@m.Title</h3>
+
+                                    <div class="act-meta">
+                                        <span>&#128197; @DateText(m)</span>
+                                        @if (!string.IsNullOrWhiteSpace(m.Location))
+                                        {
+                                            <span>&#128205; @m.Location</span>
+                                        }
+                                        else if (mLink.Length > 0)
+                                        {
+                                            <span>&#127760; Online</span>
+                                        }
+                                        @if (m.Seats.HasValue)
+                                        {
+                                            <span>&#128101; @(Math.Max(0, m.Seats.Value - mApproved)) of @m.Seats seats left</span>
+                                        }
+                                        @if (mNotices.Count > 0)
+                                        {
+                                            <span title="Notices">&#128276; @mNotices.Count</span>
+                                        }
+                                        @if (mFiles.Count > 0)
+                                        {
+                                            <span title="Files">&#128206; @mFiles.Count</span>
+                                        }
+                                    </div>
+
+                                    @if (mPartners.Count > 0)
+                                    {
+                                        <div class="act-partners">
+                                            @foreach (var p in mPartners.Take(3))
+                                            {
+                                                <span class="act-chip" title="@p.Kind">@p.Name</span>
+                                            }
+                                            @if (mPartners.Count > 3)
+                                            {
+                                                <span class="act-chip">+@(mPartners.Count - 3)</span>
+                                            }
+                                        </div>
+                                    }
+
+                                    @if (mMine != "")
+                                    {
+                                        <span class="act-mine mine-@mMine">@(mMine == "pending" ? "Applied: waiting" : mMine == "approved" ? "Approved" : "Rejected")</span>
+                                    }
+
+                                    @if (mOpen)
+                                    {
+                                        <span class="act-apply">Apply by @(m.Deadline!.Value.ToString("dd MMM"))</span>
+                                    }
+
+                                    <div class="act-detail">
+                                        @if (mImage.Length > 0)
+                                        {
+                                            <img class="act-d-img" src="@mImage" alt="" />
+                                        }
+
+                                        <table>
+                                            <tbody>
+                                                <tr><th>Type</th><td>@mTypeText</td></tr>
+                                                <tr><th>Status</th><td>@mStatusText</td></tr>
+                                                <tr><th>Date</th><td>@DateText(m)</td></tr>
+                                                @if (!string.IsNullOrWhiteSpace(m.Location))
+                                                {
+                                                    <tr><th>Place</th><td>@m.Location</td></tr>
+                                                }
+                                                @if (mLink.Length > 0)
+                                                {
+                                                    <tr><th>Online link</th><td><a href="@mLink" target="_blank" rel="noopener noreferrer">@mLink</a></td></tr>
+                                                }
+                                                <tr><th>Who can join</th><td>@AudienceText(m.Audience)</td></tr>
+                                                @if (m.Seats.HasValue)
+                                                {
+                                                    <tr><th>Seats</th><td>@m.Seats (@(Math.Max(0, m.Seats.Value - mApproved)) left)</td></tr>
+                                                }
+                                                @if (isAdmin)
+                                                {
+                                                    <tr><th>Applications</th><td>@mApplicants in all, @mApproved approved, @(Model.Pending.TryGetValue(m.Id, out var pdTmp2) ? pdTmp2 : 0) waiting</td></tr>
+                                                }
+                                                @if (m.Deadline.HasValue)
+                                                {
+                                                    <tr><th>Apply by</th><td>@m.Deadline.Value.ToString("dd MMM yyyy")</td></tr>
+                                                }
+                                                @foreach (var ci in mCustom)
+                                                {
+                                                    <tr><th>@ci.Label</th><td>@ci.Value</td></tr>
+                                                }
+                                            </tbody>
+                                        </table>
+
+                                        @if (mNotices.Count > 0)
+                                        {
+                                            <div class="fw-bold mt-2 mb-1">Notices</div>
+
+                                            @foreach (var nt in mNotices)
+                                            {
+                                                <div class="act-d-notice" data-notice-id="@nt.Id"><small>@nt.CreatedAt.ToLocalTime().ToString("dd MMM yyyy")</small> <span>@nt.Text</span></div>
+                                            }
+                                        }
+
+                                        @if (!Hide("content") && !string.IsNullOrWhiteSpace(m.Description))
+                                        {
+                                            <div class="act-d-desc">@m.Description</div>
+                                        }
+
+                                        @if (mPartners.Count > 0)
+                                        {
+                                            <div class="fw-bold mt-2 mb-1">Working together with</div>
+
+                                            @foreach (var p in mPartners)
+                                            {
+                                                string pSite = NormalizeLink(p.Website);
+
+                                                <div class="act-d-partner">
+                                                    <b>@p.Name</b>
+                                                    <small>
+                                                        @(p.Kind + (string.IsNullOrWhiteSpace(p.Country) ? "" : " · " + p.Country) + (string.IsNullOrWhiteSpace(p.Role) ? "" : " · " + p.Role))
+                                                    </small>
+                                                    @if (pSite.Length > 0)
+                                                    {
+                                                        <div><a href="@pSite" target="_blank" rel="noopener noreferrer">@pSite</a></div>
+                                                    }
+                                                </div>
+                                            }
+                                        }
+
+                                        @if (mFiles.Count > 0)
+                                        {
+                                            <div class="fw-bold mt-2 mb-1">Files</div>
+
+                                            @foreach (var fl in mFiles)
+                                            {
+                                                <div class="act-d-file" data-file-id="@fl.Id"><a href="@fl.Url" target="_blank" rel="noopener noreferrer" download="@fl.Name">&#128206; @fl.Name</a> <small>(@SizeText(fl.Size))</small></div>
+                                            }
+                                        }
+                                    </div>
+
+                                    <div class="cc-actions">
+                                        <button type="button" class="icon-btn icon-view sm" data-card-view title="View" aria-label="View @m.Title">
+                                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 15a3 3 0 100-6 3 3 0 000 6z" /></svg>
+                                        </button>
+
+                                        <button type="button" class="icon-btn icon-pdf sm" data-home-pdf="card" title="Download PDF" aria-label="Download PDF of @m.Title">
+                                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6M10 9h2" /></svg>
+                                        </button>
+
+                                        @if (isAdmin)
+                                        {
+                                            <button type="button" class="icon-btn icon-view sm" data-act-applicants data-id="@m.Id" title="Applicants" aria-label="Applicants of @m.Title">
+                                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 11a3 3 0 100-6 3 3 0 000 6zM8 11a3 3 0 100-6 3 3 0 000 6zM2 20v-1a5 5 0 015-5h2a5 5 0 015 5v1M14 14h3a5 5 0 015 5v1" /></svg>
+                                                <span class="act-n">@mApplicants</span>
+                                            </button>
+
+                                            <button type="button" class="icon-btn icon-edit sm" data-home-action="edit" data-id="@m.Id" data-type="@m.Type" data-title="@m.Title" data-content="@m.Description" data-start="@mStart" data-end="@mEnd" data-location="@m.Location" data-link="@m.OnlineLink" data-audience="@m.Audience" data-seats="@m.Seats" data-deadline="@mDeadline" data-image="@m.ImageUrl" data-partners="@mPartnersJson" data-fields="@mJson" data-order="@m.DisplayOrder" data-published="@(m.IsPublished ? "true" : "false")" title="Edit" aria-label="Edit @m.Title">
+                                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9a2.8 2.8 0 00-4-4L4 16v4zM14 6l4 4" /></svg>
+                                            </button>
+
+                                            <button type="button" class="icon-btn icon-dup sm" data-home-action="duplicate" data-id="@m.Id" data-type="@m.Type" data-title="@m.Title" data-content="@m.Description" data-start="@mStart" data-end="@mEnd" data-location="@m.Location" data-link="@m.OnlineLink" data-audience="@m.Audience" data-seats="@m.Seats" data-deadline="@mDeadline" data-image="@m.ImageUrl" data-partners="@mPartnersJson" data-fields="@mJson" data-order="@m.DisplayOrder" data-published="@(m.IsPublished ? "true" : "false")" title="Duplicate" aria-label="Duplicate @m.Title">
+                                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 9h10v10H9zM5 15V5h10" /></svg>
+                                            </button>
+
+                                            @if (!m.IsArchived)
+                                            {
+                                                <button type="button" class="icon-btn icon-archive sm" data-home-action="archive" data-id="@m.Id" title="Archive (hide, can be restored)" aria-label="Archive @m.Title">
+                                                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16v3H4zM6 10v9h12v-9M10 14h4" /></svg>
+                                                </button>
+                                            }
+                                            else
+                                            {
+                                                <button type="button" class="icon-btn icon-restore sm" data-home-action="restore" data-id="@m.Id" title="Restore" aria-label="Restore @m.Title">
+                                                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 108-8M4 4v5h5" /></svg>
+                                                </button>
+
+                                                <button type="button" class="icon-btn icon-delete sm" data-home-action="delete" data-id="@m.Id" data-title="@m.Title" title="Delete forever" aria-label="Delete @m.Title forever">
+                                                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" /></svg>
+                                                </button>
+                                            }
+                                        }
+                                    </div>
+                                </div>
+                            </article>
+                        }
+                    </div>
+
+                    <div class="search-empty d-none" id="searchEmpty">No matching activity.</div>
+                }
+                else
+                {
+                    <div class="empty-content">
+                        <div class="empty-icon">&#10022;</div>
+                        <h3>Activity</h3>
+                        <p>No activity has been added yet.@(isAdmin ? " Use the + button to add one." : "")</p>
+                    </div>
+                }
+            </div>
+        </main>
+
+        <!-- RIGHT: calendar (click a day to see the activities of that day) -->
+        <aside class="home-panel crs-right">
+            <div class="panel-head">
+                <span>&#9638;</span>
+                <span>Calendar</span>
+            </div>
+            <div class="panel-body">
+                <div class="cal-head">
+                    <button type="button" class="cal-nav" id="calPrev" aria-label="Previous month">&#8249;</button>
+                    <select id="calMonth" class="form-select form-select-sm cal-month" aria-label="Month"></select>
+                    <button type="button" class="cal-nav" id="calNext" aria-label="Next month">&#8250;</button>
+                </div>
+                <div class="cal-year-row">
+                    <label for="calYear">Year</label>
+                    <input type="number" id="calYear" class="form-control form-control-sm" min="1900" max="2100" />
+                </div>
+
+                <div class="cal-grid" id="calGrid"></div>
+
+                <div class="cal-goto">
+                    <input type="date" id="calDate" class="form-control form-control-sm" aria-label="Go to date" />
+                    <button type="button" class="cal-today" id="calToday">Today</button>
+                </div>
+                <div class="cal-selected" id="calSelected"></div>
+
+                @if (Model.Items.Any(z => !z.IsArchived))
+                {
+                    <div class="act-sum pdf-hide" id="actStats">
+                        <div class="act-sum-title" id="actStatsTitle">Summary</div>
+                        <div class="act-stats">
+                            <button type="button" class="act-stat" data-stat="" title="Show all"><b data-k="total">0</b><span>Activities</span></button>
+                            <button type="button" class="act-stat" data-stat="upcoming"><b data-k="upcoming">0</b><span>Upcoming</span></button>
+                            <button type="button" class="act-stat" data-stat="running"><b data-k="running">0</b><span>Running</span></button>
+                            <button type="button" class="act-stat" data-stat="completed"><b data-k="completed">0</b><span>Completed</span></button>
+
+                            @if (isAdmin)
+                            {
+                                <div class="act-stat act-stat-static" title="Applications that wait for an answer"><b data-k="waiting">0</b><span>Waiting</span></div>
+                                <div class="act-stat act-stat-static" title="Approved people / seats of the activities with seats"><b data-k="seats">0</b><span>Seats filled</span></div>
+                            }
+                            else if (Model.UserRole != "")
+                            {
+                                <button type="button" class="act-stat" data-stat="mine" title="The activities that you applied to"><b data-k="mine">0</b><span>Applied</span></button>
+                                <div class="act-stat act-stat-static"><b data-k="mineok">0</b><span>Approved</span></div>
+                            }
+                        </div>
+                    </div>
+                }
+            </div>
+        </aside>
+    </div>
+</div>
+
+<div id="actPublic"
+     data-apply="@Url.Action("Apply", "Activity")"
+     data-cancel="@Url.Action("CancelApplication", "Activity")"
+     data-add-notice="@Url.Action("AddNotice", "Activity")"
+     data-delete-notice="@Url.Action("DeleteNotice", "Activity")"
+     data-upload-file="@Url.Action("UploadFile", "Activity")"
+     data-delete-file="@Url.Action("DeleteFile", "Activity")"></div>
+
+<!-- the detail window -->
+<div class="modal fade" id="actViewer" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="actViewTitle"></h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <div id="actViewBody"></div>
+                <div id="actAdminBox" class="mt-3 pt-3 border-top d-none">
+                    <div id="actAdminError" class="alert alert-danger py-1 px-2 small d-none" role="alert"></div>
+
+                    <label class="form-label fw-bold mb-1" for="actNoticeText">Add a notice</label>
+                    <div class="input-group mb-3">
+                        <input type="text" id="actNoticeText" class="form-control" maxlength="500" placeholder="A new room, a changed time" />
+                        <button type="button" class="btn btn-primary" id="actNoticeAdd">Add</button>
+                    </div>
+
+                    <label class="form-label fw-bold mb-1" for="actFileInput">Add a file</label>
+                    <div class="input-group">
+                        <input type="file" id="actFileInput" class="form-control" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.png,.jpg,.jpeg" />
+                        <button type="button" class="btn btn-primary" id="actFileAdd">Upload</button>
+                    </div>
+                    <div class="form-text">PDF, Word, Excel, PowerPoint, text, CSV or a picture. 10 MB at most, 5 files for an activity.</div>
+                </div>
+
+                <div id="actApplyBox" class="mt-3 pt-3 border-top d-none">
+                    @Html.AntiForgeryToken()
+                    <div id="actApplyError" class="alert alert-danger py-1 px-2 small d-none" role="alert"></div>
+                    <div id="actApplyInner"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+@if (isAdmin)
+{
+    <div class="modal fade" id="actModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+            <div class="modal-content">
+                <form id="actForm" novalidate>
+                    @Html.AntiForgeryToken()
+                    <input type="hidden" id="actId" name="id" value="0" />
+
+                    <div class="modal-header">
+                        <h5 class="modal-title" id="actModalTitle">Add activity</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+
+                    <div class="modal-body">
+                        <div id="actError" class="alert alert-danger d-none" role="alert"></div>
+
+                        <div class="mb-3">
+                            <label class="form-label" for="actType">Type (choose one you created with Add type)</label>
+                            <select id="actType" name="type" class="form-select">
+                                <option value="">No type</option>
+                                @foreach (var an in typeNames)
+                                {
+                                    <option value="@an">@an</option>
+                                }
+                            </select>
+                        </div>
+
+                        <div class="mb-3 ff-field" data-ff-key="title">
+                            <label class="form-label ff-label-row" for="actTitle"><span class="ff-label-text">@L("title")</span> <button type="button" class="crs-cat-btn" data-ff="edit" data-id="@(Model.Fields.First(x => x.Key == "title").Id)" data-key="title" data-label="@L("title")" data-kind="text" title="Rename this field" aria-label="Rename this field">&#9998;</button></label>
+                            <input id="actTitle" name="title" class="form-control" maxlength="150" />
+                        </div>
+
+                        <div class="row g-3 mb-3">
+                            <div class="col-sm-6">
+                                <label class="form-label" for="actStart">Start date <span class="text-muted" title="Fixed, cannot be changed">&#128274;</span></label>
+                                <input id="actStart" name="startDate" type="date" class="form-control" />
+                            </div>
+                            <div class="col-sm-6">
+                                <label class="form-label" for="actEnd">End date (optional) <span class="text-muted" title="Fixed, cannot be changed">&#128274;</span></label>
+                                <input id="actEnd" name="endDate" type="date" class="form-control" />
+                            </div>
+                        </div>
+
+                        <div class="row g-3 mb-3">
+                            <div class="col-sm-6">
+                                <label class="form-label" for="actLocation">Place (optional) <span class="text-muted" title="Fixed, cannot be changed">&#128274;</span></label>
+                                <input id="actLocation" name="location" class="form-control" maxlength="200" placeholder="City, venue or country" />
+                            </div>
+                            <div class="col-sm-6">
+                                <label class="form-label" for="actLink">Online link (optional) <span class="text-muted" title="Fixed, cannot be changed">&#128274;</span></label>
+                                <input id="actLink" name="onlineLink" class="form-control" maxlength="500" placeholder="Zoom, Meet or a web page" />
+                            </div>
+                        </div>
+
+                        <div class="row g-3 mb-3">
+                            <div class="col-sm-4">
+                                <label class="form-label" for="actAudience">Who can join <span class="text-muted" title="Fixed, cannot be changed">&#128274;</span></label>
+                                <select id="actAudience" name="audience" class="form-select">
+                                    <option value="all">Everyone</option>
+                                    <option value="student">Students</option>
+                                    <option value="teacher">Teachers</option>
+                                </select>
+                            </div>
+                            <div class="col-sm-4">
+                                <label class="form-label" for="actSeats">Seats (optional)</label>
+                                <input id="actSeats" name="seats" type="number" min="1" class="form-control" />
+                            </div>
+                            <div class="col-sm-4">
+                                <label class="form-label" for="actDeadline">Apply by (optional)</label>
+                                <input id="actDeadline" name="deadline" type="date" class="form-control" />
+                            </div>
+                        </div>
+
+                        <div class="mb-3 ff-field @(Hide("content") ? "ff-hidden" : "")" data-ff-key="content">
+                            <label class="form-label ff-label-row" for="actContent">
+                                <span class="ff-label-text">@L("content")</span> <button type="button" class="crs-cat-btn" data-ff="edit" data-id="@(Model.Fields.First(x => x.Key == "content").Id)" data-key="content" data-label="@L("content")" data-kind="text" title="Rename this field" aria-label="Rename this field">&#9998;</button>
+                                <button type="button" class="crs-cat-btn crs-cat-del" data-ff="delete" data-id="@(Model.Fields.First(x => x.Key == "content").Id)" data-key="content" data-label="@L("content")" title="Delete this field" aria-label="Delete this field">&#10005;</button>
+                            </label>
+                            <textarea id="actContent" name="content" class="form-control" rows="4" maxlength="3000"></textarea>
+                        </div>
+
+                        <div class="mb-3 ff-field @(Hide("image") ? "ff-hidden" : "")" data-ff-key="image">
+                            <label class="form-label ff-label-row" for="actImage">
+                                <span class="ff-label-text">@L("image")</span> <button type="button" class="crs-cat-btn" data-ff="edit" data-id="@(Model.Fields.First(x => x.Key == "image").Id)" data-key="image" data-label="@L("image")" data-kind="text" title="Rename this field" aria-label="Rename this field">&#9998;</button>
+                                <button type="button" class="crs-cat-btn crs-cat-del" data-ff="delete" data-id="@(Model.Fields.First(x => x.Key == "image").Id)" data-key="image" data-label="@L("image")" title="Delete this field" aria-label="Delete this field">&#10005;</button>
+                            </label>
+                            <input id="actImage" name="imageUrl" class="form-control" maxlength="500" placeholder="Paste a picture link or choose a file below" />
+                            <input type="file" class="form-control form-control-sm mt-1" accept="image/*"
+                                   data-upload-for="actImage" data-upload-kind="image"
+                                   data-upload-url="@Url.Action("Upload", "Media")" data-link-url="@Url.Action("ImageFromLink", "Media")" aria-label="Choose a picture from this device" />
+                            <div class="upload-status small text-muted"></div>
+                        </div>
+
+                        <div id="ftCustomFields">
+                            @foreach (var cf in customFields)
+                            {
+                                <div class="mb-3 ff-field" data-ff-key="" data-ff-id="@cf.Id">
+                                    <label class="form-label ff-label-row" for="@("actCf" + cf.Id)">
+                                        <span class="ff-label-text">@cf.Label</span> <button type="button" class="crs-cat-btn" data-ff="edit" data-id="@cf.Id" data-key="" data-label="@cf.Label" data-kind="@cf.Kind" title="Rename this field" aria-label="Rename this field">&#9998;</button>
+                                        <button type="button" class="crs-cat-btn crs-cat-del" data-ff="delete" data-id="@cf.Id" data-key="" data-label="@cf.Label" title="Delete this field" aria-label="Delete this field">&#10005;</button>
+                                    </label>
+                                    @if (cf.Kind == "longtext")
+                                    {
+                                        <textarea id="@("actCf" + cf.Id)" name="@("cf_" + cf.Id)" data-cf="@cf.Id" class="form-control" rows="3" maxlength="2000"></textarea>
+                                    }
+                                    else
+                                    {
+                                        <input id="@("actCf" + cf.Id)" name="@("cf_" + cf.Id)" data-cf="@cf.Id" class="form-control" maxlength="300" type="@(cf.Kind == "number" ? "number" : cf.Kind == "date" ? "date" : "text")" step="any" />
+                                    }
+                                </div>
+                            }
+                        </div>
+
+                        <div class="mb-3">
+                            <button type="button" class="btn btn-link px-0" data-ff="add">+ Add field</button>
+
+                            <div id="ffHidden" class="small text-muted">
+                                <span class="ff-chip @(Hide("content") ? "" : " d-none")" data-ff-key="content"><span class="ff-label-text">@L("content")</span> (hidden) <button type="button" class="btn btn-link btn-sm p-0" data-ff="restore" data-key="content">show</button></span>
+                                <span class="ff-chip @(Hide("image") ? "" : " d-none")" data-ff-key="image"><span class="ff-label-text">@L("image")</span> (hidden) <button type="button" class="btn btn-link btn-sm p-0" data-ff="restore" data-key="image">show</button></span>
+                            </div>
+
+                            <div id="ffPanel" class="border rounded p-2 mt-2 d-none">
+                                <div id="ffError" class="alert alert-danger d-none py-1 px-2 small" role="alert"></div>
+                                <p class="mb-2 d-none" id="ffDeleteText"></p>
+                                <div id="ffFormBox">
+                                    <label class="form-label fw-bold" for="ffLabel">Field name</label>
+                                    <input id="ffLabel" class="form-control mb-2" maxlength="80" />
+                                    <div id="ffKindBox">
+                                        <label class="form-label fw-bold" for="ffKind">Type</label>
+                                        <select id="ffKind" class="form-select mb-2">
+                                            <option value="text">Text</option>
+                                            <option value="longtext">Long text</option>
+                                            <option value="number">Number</option>
+                                            <option value="date">Date</option>
+                                            <option value="link">Link</option>
+                                        </select>
+                                    </div>
+                                </div>
+                                <div class="d-flex gap-2">
+                                    <button type="button" class="btn btn-primary btn-sm" id="ffSave">Save</button>
+                                    <button type="button" class="btn btn-outline-secondary btn-sm" id="ffCancel">Cancel</button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="mb-3">
+                            <label class="form-label fw-bold">Partners (companies, institutions, governments, organizations, administrations, countries) <span class="text-muted" title="Fixed, cannot be changed">&#128274;</span></label>
+                            <div id="actPartners"></div>
+                            <button type="button" class="btn btn-outline-primary btn-sm" id="actPartnerAdd">+ Add partner</button>
+                            <div class="small text-muted mt-1" id="actPartnerStatus">Up to 20 partners.</div>
+                        </div>
+
+                        <div class="row g-3">
+                            <div class="col-sm-6">
+                                <label class="form-label" for="actOrder">Display order</label>
+                                <input id="actOrder" name="displayOrder" type="number" class="form-control" value="0" />
+                            </div>
+                            <div class="col-sm-6 d-flex align-items-end">
+                                <div class="form-check">
+                                    <input id="actPublished" type="checkbox" class="form-check-input" checked />
+                                    <label class="form-check-label" for="actPublished">Published</label>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                        <button type="submit" class="btn btn-primary" id="actSave">Save</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <div id="ffUrls" data-scope="activity" data-form="actForm"
+         data-save="@Url.Action("Save", "FormField")"
+         data-delete="@Url.Action("Delete", "FormField")"
+         data-restore="@Url.Action("Restore", "FormField")"></div>
+
+    <div class="modal fade" id="actApplicants" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-xl modal-dialog-centered modal-dialog-scrollable">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">Applicants: <span id="actApplTitle"></span></h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    @Html.AntiForgeryToken()
+                    <div id="actApplError" class="alert alert-danger d-none" role="alert"></div>
+                    <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+                        <span id="actApplSummary" class="fw-bold"></span>
+                        <span class="ms-auto d-flex gap-2">
+                            <button type="button" class="btn btn-success btn-sm" id="actApplAll">Approve all waiting</button>
+                            <a class="btn btn-outline-primary btn-sm" id="actApplCsv" href="#">CSV</a>
+                            <button type="button" class="btn btn-outline-secondary btn-sm" id="actApplPrint">Print / PDF</button>
+                        </span>
+                    </div>
+                    <div class="d-flex flex-wrap gap-2 mb-2" id="actApplTools">
+                        <input type="search" id="actApplSearch" class="form-control form-control-sm" style="max-width:260px" placeholder="Search name, role, message" aria-label="Search applicants" />
+                        <select id="actApplStatus" class="form-select form-select-sm w-auto" aria-label="Filter by status">
+                            <option value="">All status</option>
+                            <option value="Pending">Pending</option>
+                            <option value="Approved">Approved</option>
+                            <option value="Rejected">Rejected</option>
+                        </select>
+                        <select id="actApplRole" class="form-select form-select-sm w-auto" aria-label="Filter by role">
+                            <option value="">All roles</option>
+                            <option value="Student">Student</option>
+                            <option value="Teacher">Teacher</option>
+                        </select>
+                        <select id="actApplSort" class="form-select form-select-sm w-auto" aria-label="Sort applicants">
+                            <option value="old">Sort: Oldest first</option>
+                            <option value="new">Newest first</option>
+                            <option value="az">Name A-Z</option>
+                            <option value="za">Name Z-A</option>
+                            <option value="status">Status</option>
+                        </select>
+                        <select id="actApplSize" class="form-select form-select-sm w-auto" aria-label="Rows per page">
+                            <option value="10">10 per page</option>
+                            <option value="25">25 per page</option>
+                            <option value="50">50 per page</option>
+                            <option value="0">All</option>
+                        </select>
+                    </div>
+                    <div class="table-responsive">
+                        <table class="table table-sm align-middle" id="actApplTable">
+                            <thead><tr><th>#</th><th>Name</th><th>Role</th><th>Message</th><th>Applied on</th><th>Status</th><th></th></tr></thead>
+                            <tbody></tbody>
+                        </table>
+                    </div>
+                    <nav class="d-flex flex-wrap align-items-center justify-content-between gap-2" id="actApplPager" aria-label="Applicants pages">
+                        <span class="small text-muted" id="actApplRange"></span>
+                        <span class="d-flex flex-wrap gap-1" id="actApplPages"></span>
+                    </nav>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal fade" id="actDelModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">Delete activity forever</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div id="actDelError" class="alert alert-danger d-none" role="alert"></div>
+                    <p class="mb-0">Delete <strong id="actDelTitle"></strong> permanently, with its partners? This cannot be undone.</p>
+                    @Html.AntiForgeryToken()
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="button" class="btn btn-danger" id="actDelConfirm">Delete</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal fade" id="bulkDelModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">Archive activities</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div id="bulkDelError" class="alert alert-danger d-none" role="alert"></div>
+                    <p class="mb-0">Archive <strong id="bulkDelCount"></strong>? They are hidden from visitors and can be restored later.</p>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="button" class="btn btn-warning" id="bulkDelConfirm">Archive</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div id="actUrls" data-kinds="@System.Text.Json.JsonSerializer.Serialize(partnerKinds)"
+         data-save="@Url.Action("Save", "Activity")"
+         data-delete="@Url.Action("Delete", "Activity")"
+         data-archive="@Url.Action("Archive", "Activity")"
+         data-restore="@Url.Action("Restore", "Activity")"
+         data-bulk="@Url.Action("BulkUpdate", "Activity")"
+         data-applicants="@Url.Action("Applicants", "Activity")"
+         data-decide="@Url.Action("Decide", "Activity")"
+         data-export-applicants="@Url.Action("ExportApplicants", "Activity")"
+         data-add-kind="@Url.Action("AddKind", "Activity")"
+         data-rename-kind="@Url.Action("RenameKind", "Activity")"
+         data-delete-kind="@Url.Action("DeleteKind", "Activity")"
+         data-add-type="@Url.Action("AddType", "Activity")"
+         data-rename-type="@Url.Action("RenameType", "Activity")"
+         data-delete-type="@Url.Action("DeleteType", "Activity")"></div>
+
+    <div class="modal fade" id="actTypeAddModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <form id="actTypeAddForm" novalidate>
+                    @Html.AntiForgeryToken()
+                    <div class="modal-header">
+                        <h5 class="modal-title">Add type</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+                    <div class="modal-body">
+                        <div id="actTypeAddError" class="alert alert-danger d-none" role="alert"></div>
+                        <label class="form-label fw-bold" for="actTypeAddName">Type name</label>
+                        <input type="text" id="actTypeAddName" class="form-control" maxlength="60" />
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                        <button type="submit" class="btn btn-primary">Add</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal fade" id="actTypeEditModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <form id="actTypeEditForm" novalidate>
+                    @Html.AntiForgeryToken()
+                    <div class="modal-header">
+                        <h5 class="modal-title">Edit type</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+                    <div class="modal-body">
+                        <div id="actTypeEditError" class="alert alert-danger d-none" role="alert"></div>
+                        <label class="form-label fw-bold" for="actTypeEditName">Type name</label>
+                        <input type="text" id="actTypeEditName" class="form-control" maxlength="60" />
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                        <button type="submit" class="btn btn-primary">Save</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal fade" id="actTypeDelModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">Delete type</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div id="actTypeDelError" class="alert alert-danger d-none" role="alert"></div>
+                    <p class="mb-0">Delete type <strong id="actTypeDelName"></strong>? A type that an activity still uses cannot be deleted.</p>
+                    @Html.AntiForgeryToken()
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="button" class="btn btn-danger" id="actTypeDelConfirm">Delete</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal fade" id="actKindAddModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <form id="actKindAddForm" novalidate>
+                    @Html.AntiForgeryToken()
+                    <div class="modal-header">
+                        <h5 class="modal-title">Add kind</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+                    <div class="modal-body">
+                        <div id="actKindAddError" class="alert alert-danger d-none" role="alert"></div>
+                        <label class="form-label fw-bold" for="actKindAddName">Kind name</label>
+                        <input type="text" id="actKindAddName" class="form-control" maxlength="30" />
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                        <button type="submit" class="btn btn-primary">Add</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal fade" id="actKindEditModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <form id="actKindEditForm" novalidate>
+                    @Html.AntiForgeryToken()
+                    <div class="modal-header">
+                        <h5 class="modal-title">Edit kind</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+                    <div class="modal-body">
+                        <div id="actKindEditError" class="alert alert-danger d-none" role="alert"></div>
+                        <label class="form-label fw-bold" for="actKindEditName">Kind name</label>
+                        <input type="text" id="actKindEditName" class="form-control" maxlength="30" />
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                        <button type="submit" class="btn btn-primary">Save</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal fade" id="actKindDelModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">Delete kind</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div id="actKindDelError" class="alert alert-danger d-none" role="alert"></div>
+                    <p class="mb-0">Delete kind <strong id="actKindDelName"></strong>? A kind that a partner still uses cannot be deleted.</p>
+                    @Html.AntiForgeryToken()
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="button" class="btn btn-danger" id="actKindDelConfirm">Delete</button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@section Scripts {
+    <script src="~/js/panel-scroll.js" asp-append-version="true"></script>
+    <script src="~/js/home-pdf.js" asp-append-version="true"></script>
+    @if (isAdmin)
+    {
+        <script src="~/js/home-select.js" asp-append-version="true"></script>
+        <script src="~/js/home-upload.js" asp-append-version="true"></script>
+        <script src="~/js/activity-page.js" asp-append-version="true"></script>
+        <script src="~/js/form-fields.js" asp-append-version="true"></script>
+    }
+    <script src="~/js/activity-view.js" asp-append-version="true"></script>
+}

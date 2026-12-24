@@ -1,0 +1,955 @@
+﻿@model ASPDOTNET.Models.TeacherPageVm
+@{
+    ViewData["Title"] = "Teacher";
+    bool isAdmin = Model.IsAdmin;
+    var mine = Model.MyTeacherId > 0 ? Model.Cards.FirstOrDefault(x => x.Teacher.Id == Model.MyTeacherId) : null;
+
+    // an archived teacher is not counted in the statistics or the subjects
+    var statCards = Model.Cards.Where(x => !x.Teacher.IsArchived).ToList();
+
+    string[] palette = { "#2563eb", "#16a34a", "#7c3aed", "#0d9488", "#db2777", "#ea580c", "#4f46e5", "#ca8a04" };
+
+    // the fields that an Admin added to the teacher form
+    var customFields = Model.Fields.Where(x => !x.BuiltIn && !x.Hidden).ToList();
+
+    // the subjects the teachers teach
+    var subjects = statCards.Where(x => !string.IsNullOrWhiteSpace(x.Teacher.Subject))
+        .Select(x => x.Teacher.Subject!.Trim())
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
+        .ToList();
+
+    // the categories of the COURSE page and the subjects of the teachers
+    var rightCats = subjects
+        .Concat(Model.Categories)
+        .Concat(Model.CourseOptions.Select(c => c.Category))
+        .Where(x => !string.IsNullOrWhiteSpace(x))
+        .Select(x => x.Trim())
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
+        .ToList();
+
+    // Makes a typed link usable: adds https:// when it is missing; site paths (/uploads/..) stay as they are.
+    string NormalizeLink(string? url)
+    {
+        url = (url ?? "").Trim().Trim('"', '\'');
+
+        if (url.Length == 0)
+            return "";
+
+        if (url.StartsWith("//"))
+            url = "https:" + url;
+        else if (url.StartsWith("/"))
+            return url;
+        else if (!System.Text.RegularExpressions.Regex.IsMatch(url, @"^[a-zA-Z][a-zA-Z0-9+.\-]*://"))
+            url = "https://" + url;
+
+        return Uri.TryCreate(url, UriKind.Absolute, out var nUri) &&
+               (nUri.Scheme == Uri.UriSchemeHttp || nUri.Scheme == Uri.UriSchemeHttps)
+            ? url
+            : "";
+    }
+
+    string Donut(IList<int> values, IList<string> colors)
+    {
+        int total = values.Sum();
+        if (total <= 0) return "conic-gradient(#d9dee7 0 100%)";
+        double start = 0;
+        var parts = new List<string>();
+        for (int i = 0; i < values.Count; i++)
+        {
+            if (values[i] <= 0) continue;
+            double end = start + values[i] * 100.0 / total;
+            parts.Add(colors[i] + " " + start.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + "% " + end.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + "%");
+            start = end;
+        }
+        return "conic-gradient(" + string.Join(",", parts) + ")";
+    }
+}
+
+<link rel="stylesheet" href="~/css/course-content.css" asp-append-version="true" />
+
+@if (Model.CanRate)
+{
+    <form id="rateToken" class="d-none">@Html.AntiForgeryToken()</form>
+    <div id="rateUrl" class="d-none" data-url="@Url.Action("Rate", "Teacher")"></div>
+}
+
+<div class="crs-page" id="crsState">
+    <div class="crs-grid">
+
+        <!-- LEFT: statistics (made by the system from the teachers, cannot be edited) -->
+        <aside class="home-panel crs-left">
+            <div class="panel-head">
+                <span>&#9701;</span>
+                <span>Statistics</span>
+            </div>
+            <div class="panel-body">
+                @{
+                    int stTotal = statCards.Count;
+                    int stCourses = statCards.Sum(x => x.Courses.Count);
+                    int stWithCourse = statCards.Count(x => x.Courses.Count > 0);
+                    string avgYears = stTotal > 0 ? statCards.Average(x => x.Teacher.ExperienceYears).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) : "0";
+                    int maxYears = stTotal > 0 ? statCards.Max(x => x.Teacher.ExperienceYears) : 0;
+
+                    var stSubjects = statCards.GroupBy(x => string.IsNullOrWhiteSpace(x.Teacher.Subject) ? "No subject" : x.Teacher.Subject!.Trim(), StringComparer.OrdinalIgnoreCase)
+                        .Select(g => new { Name = g.Key, Count = g.Count() })
+                        .OrderByDescending(x => x.Count).ThenBy(x => x.Name).ToList();
+                    var stBusy = statCards.Where(x => x.Courses.Count > 0)
+                        .OrderByDescending(x => x.Courses.Count).ThenBy(x => x.Teacher.Name).Take(8).ToList();
+                    int e0 = statCards.Count(x => x.Teacher.ExperienceYears < 3);
+                    int e1 = statCards.Count(x => x.Teacher.ExperienceYears >= 3 && x.Teacher.ExperienceYears < 10);
+                    int e2 = statCards.Count(x => x.Teacher.ExperienceYears >= 10);
+                }
+
+                <div class="d-flex justify-content-between align-items-center mb-2">
+                    <span class="small fw-bold text-muted">Overview</span>
+                    <button type="button" class="icon-btn icon-pdf sm" data-home-pdf="stats" title="Download Statistics PDF" aria-label="Download Statistics PDF">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6M10 9h2" /></svg>
+                    </button>
+                </div>
+
+                <div id="statsView">
+
+                    <div class="stat-cards crs-stat-cards">
+                        <div class="stat-card" style="background:#2563eb"><strong>@stTotal</strong><span>Teachers</span></div>
+                        <div class="stat-card" style="background:#16a34a"><strong>@subjects.Count</strong><span>Subjects</span></div>
+                        <div class="stat-card" style="background:#0d9488"><strong>@stCourses</strong><span>Courses taught</span></div>
+                        <div class="stat-card" style="background:#7c3aed"><strong>@stWithCourse</strong><span>Teaching now</span></div>
+                        <div class="stat-card" style="background:#4f46e5"><strong>@avgYears</strong><span>Average years</span></div>
+                        <div class="stat-card" style="background:#db2777"><strong>@maxYears</strong><span>Most years</span></div>
+                    </div>
+
+                    <div class="stat-box mb-2">
+                        <h6>Teachers by subject</h6>
+                        <div class="donut-wrap">
+                            <div class="donut" style="background:@Donut(stSubjects.Select(x => x.Count).ToList(), stSubjects.Select((x, i) => palette[i % palette.Length]).ToList())"></div>
+                            <div class="legend">
+                                @if (stSubjects.Count == 0)
+                                {
+                                    <div>No teacher yet</div>
+                                }
+                                @for (int i = 0; i < stSubjects.Count; i++)
+                                {
+                                    <div><i style="background:@palette[i % palette.Length]"></i>@stSubjects[i].Name<b>@stSubjects[i].Count</b></div>
+                                }
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="stat-box mb-2">
+                        <h6>Teachers by experience</h6>
+                        <div class="legend">
+                            <div><i style="background:#2563eb"></i>Under 3 years<b>@e0</b></div>
+                            <div><i style="background:#16a34a"></i>3 to 9 years<b>@e1</b></div>
+                            <div><i style="background:#7c3aed"></i>10 years or more<b>@e2</b></div>
+                        </div>
+                    </div>
+
+                    <div class="stat-box">
+                        <h6>Courses by teacher</h6>
+                        <div class="legend">
+                            @if (stBusy.Count == 0)
+                            {
+                                <div>No teacher has a course yet</div>
+                            }
+                            @for (int i = 0; i < stBusy.Count; i++)
+                            {
+                                <div><i style="background:@palette[(i + 3) % palette.Length]"></i>@stBusy[i].Teacher.Name<b>@stBusy[i].Courses.Count</b></div>
+                            }
+                        </div>
+                    </div>
+                </div>
+
+                <div class="stat-note mt-2">Statistics is made by the system from the teachers and courses and cannot be edited.</div>
+            </div>
+        </aside>
+
+        <!-- MIDDLE: the teachers -->
+        <main class="home-panel middle-panel">
+            <div class="panel-head">
+                <span>&#10022;</span>
+                <span>Teacher</span>
+            </div>
+
+            <div class="panel-body">
+                @if (Model.IsTeacherRole)
+                {
+                    <div class="tch-me">
+                        @if (mine == null)
+                        {
+                            <div class="alert alert-info mb-3">Your account is not linked to a teacher profile yet. Ask the admin to link it.</div>
+                        }
+                        else
+                        {
+                            <div class="tch-me-box">
+                                <div>
+                                    <div class="tch-me-title">My profile</div>
+                                    <div class="small text-muted">@(mine.Teacher.Name + (string.IsNullOrWhiteSpace(mine.Teacher.TeacherCode) ? "" : " (" + mine.Teacher.TeacherCode + ")") + " · " + mine.Courses.Count + " course(s)")</div>
+                                </div>
+                                <button type="button" class="btn btn-sm btn-primary" data-bs-toggle="modal" data-bs-target="#meModal">Edit my profile</button>
+                            </div>
+                        }
+                    </div>
+                }
+
+                <div class="middle-toolbar">
+                    <input type="search"
+                           id="homeSearch"
+                           class="home-search"
+                           placeholder="Search teacher, subject or course"
+                           aria-label="Search teachers"
+                           autocomplete="off" />
+
+                    <div class="toolbar-actions">
+                        <button type="button"
+                                class="icon-btn icon-pdf"
+                                data-home-pdf="list"
+                                title="Download PDF of the shown teachers"
+                                aria-label="Download PDF of the shown teachers">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6M10 9h2" /></svg>
+                        </button>
+
+                        <a href="@Url.Action("Export", "Teacher")"
+                           class="icon-btn icon-csv"
+                           title="Download all teachers as an Excel (CSV) file"
+                           aria-label="Download all teachers as an Excel (CSV) file">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10M8 10l4 4 4-4M5 19h14" /></svg>
+                        </a>
+
+                        @if (isAdmin)
+                        {
+                            <button type="button"
+                                    class="icon-btn icon-add"
+                                    data-home-action="add"
+                                    title="Add teacher"
+                                    aria-label="Add teacher">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+                            </button>
+
+                            <button type="button"
+                                    class="icon-btn icon-select"
+                                    data-select-toggle
+                                    title="Select teachers to archive"
+                                    aria-label="Select teachers to archive">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6l2 2 3-3M4 14l2 2 3-3M12 7h8M12 15h8" /></svg>
+                            </button>
+                        }
+                    </div>
+                </div>
+
+                @if (isAdmin)
+                {
+                    <div class="bulk-bar d-none" id="bulkBar" data-delete-url="@Url.Action("ArchiveMany", "Teacher")">
+                        <button type="button" class="rem-chip" id="bulkAll">Select all</button>
+                        <span class="bulk-count" id="bulkCount">0 selected</span>
+                        <button type="button" class="btn btn-warning btn-sm" id="bulkDelete">Archive selected</button>
+                        <button type="button" class="rem-chip" id="bulkCancel">Cancel</button>
+                    </div>
+                }
+
+                @if (subjects.Any())
+                {
+                    <div class="group-chips d-none" id="groupChips">
+                        <button type="button" class="group-chip active" data-group="">All subjects</button>
+
+                        @foreach (var g in subjects)
+                        {
+                            <button type="button" class="group-chip" data-group="@g.ToLowerInvariant()">@g</button>
+                        }
+                    </div>
+                }
+
+                @if (Model.CourseOptions.Any())
+                {
+                    <div class="group-chips" id="courseChips" style="display:none">
+                        @foreach (var co in Model.CourseOptions)
+                        {
+                            <button type="button" class="group-chip course-chip" data-course-filter="@co.Id" data-cat="@((co.Category ?? "").Trim().ToLowerInvariant())" title="@(string.IsNullOrWhiteSpace(co.Teacher) ? "no teacher yet" : co.Teacher)" style="display:none">@co.Title</button>
+                        }
+                    </div>
+                }
+
+                @if (Model.Cards.Any())
+                {
+                    <div class="sort-row">
+                        @if (isAdmin)
+                        {
+                            <label for="statusSelect">Status</label>
+                            <select id="statusSelect" class="form-select form-select-sm">
+                                <option value="">Active and inactive</option>
+                                <option value="active">Active</option>
+                                <option value="inactive">Inactive</option>
+                                <option value="archived">Archived</option>
+                                <option value="all">All</option>
+                            </select>
+                        }
+
+                        <label for="expSelect">Experience</label>
+                        <select id="expSelect" class="form-select form-select-sm">
+                            <option value="">All</option>
+                            <option value="low">Under 3 years</option>
+                            <option value="mid">3 to 9 years</option>
+                            <option value="high">10 years or more</option>
+                        </select>
+
+                        <label for="courseSelect">Courses</label>
+                        <select id="courseSelect" class="form-select form-select-sm">
+                            <option value="">All</option>
+                            <option value="yes">Teaching now</option>
+                            <option value="no">No course yet</option>
+                        </select>
+
+                        <label for="sortSelect">Sort</label>
+                        <select id="sortSelect" class="form-select form-select-sm">
+                            <option value="default">Default</option>
+                            <option value="newest">Newest first</option>
+                            <option value="oldest">Oldest first</option>
+                            <option value="az">Name A-Z</option>
+                            <option value="za">Name Z-A</option>
+                            <option value="expdesc">Experience: high to low</option>
+                            <option value="expasc">Experience: low to high</option>
+                            <option value="courses">Most courses first</option>
+                            <option value="rating">Best rating first</option>
+                        </select>
+                    </div>
+                }
+
+                @if (Model.Cards.Any())
+                {
+                    <div class="content-cards course-compact" id="contentCards">
+                        @for (int i = 0; i < Model.Cards.Count; i++)
+                        {
+                            var card = Model.Cards[i];
+                            var t = card.Teacher;
+                            string years = t.ExperienceYears == 1 ? "1 year" : t.ExperienceYears + " years";
+                            string courseCount = card.Courses.Count == 1 ? "1 course" : card.Courses.Count + " courses";
+                            string classText = string.Join(" · ", new[] { t.ClassDays, t.ClassTime }.Where(x => !string.IsNullOrWhiteSpace(x)));
+                            string state = t.IsArchived ? "archived" : (t.IsInactive ? "inactive" : "active");
+                            bool canRateNow = Model.CanRate && !t.IsArchived;
+                            int shownStars = (int)Math.Round(card.AvgRating, MidpointRounding.AwayFromZero);
+                            string rateText = card.RatingCount == 0 ? "No rating yet" : card.AvgRating.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " (" + card.RatingCount + ")";
+                            var fVals = Model.Values.TryGetValue(t.Id, out var fvTmp) ? fvTmp : new Dictionary<int, string>();
+                            var fCustom = customFields.Where(x => fVals.ContainsKey(x.Id)).Select(x => new { x.Label, Value = fVals[x.Id] }).ToList();
+                            string fJson = System.Text.Json.JsonSerializer.Serialize(fVals.ToDictionary(k => k.Key.ToString(), k => k.Value));
+                            var facts = new[] { t.Qualification, years + " experience", courseCount }.Where(x => !string.IsNullOrWhiteSpace(x)).ToList();
+
+                            <article class="content-card" data-id="@t.Id" data-group="@((t.Subject ?? "").Trim().ToLowerInvariant())" data-years="@t.ExperienceYears" data-courses="@card.Courses.Count" data-course-ids="@string.Join(",", card.CourseIds)" data-rating="@card.AvgRating.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)" data-votes="@card.RatingCount" data-state="@state">
+                                <div class="cc-media" style="background:@palette[i % palette.Length]">
+                                    @if (t.IsArchived)
+                                    {
+                                        <span class="cc-draft">Archived</span>
+                                    }
+                                    else if (t.IsInactive)
+                                    {
+                                        <span class="cc-draft">Inactive</span>
+                                    }
+
+                                    <span class="cc-initial"><svg viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4" /><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7" /></svg></span>
+
+                                    @if (!string.IsNullOrWhiteSpace(t.ImageUrl))
+                                    {
+                                        <img src="@NormalizeLink(t.ImageUrl)" alt="@t.Name" loading="lazy" />
+                                    }
+                                </div>
+
+                                <div class="cc-body">
+                                    <div class="cc-cat">@(string.IsNullOrWhiteSpace(t.Subject) ? "No subject" : t.Subject)</div>
+                                    <h3 class="cc-title">@t.Name @if (!string.IsNullOrWhiteSpace(t.TeacherCode)) {
+                                        <span class="tch-code">(@t.TeacherCode)</span>
+                                    }
+                                </h3>
+
+                                <div class="cc-info">
+                                    @if (!string.IsNullOrWhiteSpace(t.Qualification))
+                                    {
+                                        <div><i>Degree</i> @t.Qualification</div>
+                                    }
+                                    <div><i>Experience</i> @years</div>
+                                    <div><i>Courses</i> @courseCount</div>
+                                    @if (classText != "")
+                                    {
+                                        <div class="cc-class-row" title="@classText"><i>Class</i> @classText</div>
+                                    }
+                                    @foreach (var ci in fCustom)
+                                    {
+                                        <div><i>@ci.Label</i> @ci.Value</div>
+                                    }
+                                </div>
+
+                                <div class="tch-rating" data-id="@t.Id" data-can="@(canRateNow ? "1" : "0")" data-mine="@card.MyRating"
+                                     title="@(canRateNow ? "Click a star to rate" : (t.IsArchived ? "Archived" : "Only students and the admin can rate"))">
+                                    @for (int s = 1; s <= 5; s++)
+                                    {
+                                        <button type="button" class="tch-star @(s <= shownStars ? "on" : "")" data-star="@s" aria-label="Rate @s of 5" @(canRateNow ? "" : "disabled")>&#9733;</button>
+                                    }
+                                    <span class="tch-rate-text">@rateText</span>
+                                </div>
+
+                                <div class="rem-when cc-fee">@string.Join(" · ", facts)</div>
+
+                                <p class="cc-desc">@(card.Courses.Count == 0 ? "No course yet." : "Courses: " + string.Join(", ", card.Courses))</p>
+
+                                <div class="d-none" data-detail-rows>
+                                    <div data-k="Name">@t.Name</div>
+                                    @if (!string.IsNullOrWhiteSpace(t.TeacherCode))
+                                    {
+                                        <div data-k="ID">@t.TeacherCode</div>
+                                    }
+                                    @if (!string.IsNullOrWhiteSpace(t.Bio))
+                                    {
+                                        <div data-k="About">@t.Bio</div>
+                                    }
+                                    <div data-k="Subject">@(string.IsNullOrWhiteSpace(t.Subject) ? "No subject" : t.Subject)</div>
+                                    @if (!string.IsNullOrWhiteSpace(t.Qualification))
+                                    {
+                                        <div data-k="Qualification">@t.Qualification</div>
+                                    }
+                                    <div data-k="Experience">@years</div>
+                                    @if (!string.IsNullOrWhiteSpace(t.ClassDays))
+                                    {
+                                        <div data-k="Class days">@t.ClassDays</div>
+                                    }
+                                    @if (!string.IsNullOrWhiteSpace(t.ClassTime))
+                                    {
+                                        <div data-k="Class time">@t.ClassTime</div>
+                                    }
+                                    @foreach (var ci in fCustom)
+                                    {
+                                        <div data-k="@ci.Label">@ci.Value</div>
+                                    }
+                                    <div data-k="Rating">@rateText</div>
+                                    <div data-k="Status">@(t.IsArchived ? "Archived" : (t.IsInactive ? "Inactive" : "Active"))</div>
+                                    <div data-k="Courses">
+                                        @if (card.Courses.Count == 0)
+                                        {
+                                            <span>No course yet.</span>
+                                        }
+                                        else
+                                        {
+                                            foreach (var title in card.Courses)
+                                            {
+                                                <div><a href="@Url.Action("Index", "Course", new { q = title })">@title</a></div>
+                                            }
+                                        }
+                                    </div>
+                                    <div data-k="Added on">@t.CreatedAt.ToLocalTime().ToString("dd MMM yyyy")</div>
+                                </div>
+
+                                <div class="cc-actions">
+                                    <button type="button"
+                                            class="icon-btn icon-view sm"
+                                            data-card-view
+                                            title="View"
+                                            aria-label="View details">
+                                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 15a3 3 0 100-6 3 3 0 000 6z" /></svg>
+                                    </button>
+
+                                    <button type="button"
+                                            class="icon-btn icon-pdf sm"
+                                            data-home-pdf="card"
+                                            title="Download PDF"
+                                            aria-label="Download PDF of @t.Name">
+                                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6M10 9h2" /></svg>
+                                    </button>
+
+                                    @if (isAdmin)
+                                    {
+                                        <button type="button"
+                                                class="icon-btn icon-edit sm"
+                                                data-home-action="edit"
+                                                data-id="@t.Id"
+                                                data-name="@t.Name"
+                                                data-subject="@t.Subject"
+                                                data-qualification="@t.Qualification"
+                                                data-years="@t.ExperienceYears"
+                                                data-image="@t.ImageUrl"
+                                                data-order="@t.DisplayOrder"
+                                                data-classdays="@t.ClassDays"
+                                                data-classtime="@t.ClassTime"
+                                                data-code="@t.TeacherCode"
+                                                data-bio="@t.Bio"
+                                                data-fields="@fJson"
+                                                data-user="@t.UserId"
+                                                data-active="@(t.IsInactive ? "0" : "1")"
+                                                data-courses="@string.Join(",", card.CourseIds)"
+                                                title="Edit"
+                                                aria-label="Edit @t.Name">
+                                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9a2.8 2.8 0 00-4-4L4 16v4zM14 6l4 4" /></svg>
+                                        </button>
+
+                                        @if (!t.IsArchived)
+                                        {
+                                            <button type="button"
+                                                    class="icon-btn icon-dup sm"
+                                                    data-home-action="duplicate"
+                                                    data-id="@t.Id"
+                                                    data-name="@t.Name"
+                                                    data-subject="@t.Subject"
+                                                    data-qualification="@t.Qualification"
+                                                    data-years="@t.ExperienceYears"
+                                                    data-image="@t.ImageUrl"
+                                                    data-order="@t.DisplayOrder"
+                                                    data-classdays="@t.ClassDays"
+                                                    data-classtime="@t.ClassTime"
+                                                    data-code="@t.TeacherCode"
+                                                    data-bio="@t.Bio"
+                                                    data-fields="@fJson"
+                                                    data-user="@t.UserId"
+                                                    data-active="@(t.IsInactive ? "0" : "1")"
+                                                    title="Duplicate"
+                                                    aria-label="Duplicate @t.Name">
+                                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 9h10v10H9zM5 15V5h10" /></svg>
+                                            </button>
+
+                                            <button type="button"
+                                                    class="icon-btn icon-archive sm"
+                                                    data-home-action="archive"
+                                                    data-id="@t.Id"
+                                                    data-name="@t.Name"
+                                                    title="Archive (hide, can be restored)"
+                                                    aria-label="Archive @t.Name">
+                                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16v3H4zM6 10v9h12v-9M10 14h4" /></svg>
+                                            </button>
+                                        }
+                                        else
+                                        {
+                                            <button type="button"
+                                                    class="icon-btn icon-restore sm"
+                                                    data-home-action="restore"
+                                                    data-id="@t.Id"
+                                                    data-name="@t.Name"
+                                                    title="Restore"
+                                                    aria-label="Restore @t.Name">
+                                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 108-8M4 4v5h5" /></svg>
+                                            </button>
+
+                                            <button type="button"
+                                                    class="icon-btn icon-delete sm"
+                                                    data-home-action="delete"
+                                                    data-id="@t.Id"
+                                                    data-name="@t.Name"
+                                                    title="Delete forever"
+                                                    aria-label="Delete @t.Name forever">
+                                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" /></svg>
+                                            </button>
+                                        }
+                                    }
+                                </div>
+                            </div>
+                        </article>
+                    }
+                </div>
+
+                <div class="text-center my-3 d-none" id="moreBox">
+                    <button type="button" class="btn btn-outline-primary btn-sm" id="moreBtn">Show more</button>
+                </div>
+
+                <div class="search-empty d-none" id="searchEmpty">No matching teacher.</div>
+            }
+                else
+            {
+                <div class="empty-content">
+                    <div class="empty-icon">&#10022;</div>
+                    <h3>Teacher</h3>
+                    <p>No teacher has been added yet.@(isAdmin ? "" : " Please check again later.")</p>
+
+                    @if (isAdmin)
+                    {
+                        <button type="button" class="btn btn-primary" data-home-action="add">Add the first teacher</button>
+                    }
+                </div>
+            }
+        </div>
+    </main>
+
+    <!-- RIGHT: options -->
+    <aside class="home-panel crs-right">
+        <div class="panel-head">
+            <span>&#9776;</span>
+            <span>Options</span>
+        </div>
+        <div class="panel-body">
+            <a href="@Url.Action("Index", "Teacher")" class="side-option active">
+                <span class="side-icon">&#9638;</span>
+                <span class="side-label"><strong>Teacher</strong></span>
+            </a>
+
+            <div class="crs-catlist">
+                <div class="small fw-bold text-muted mb-1">Subjects</div>
+
+                @foreach (var g in rightCats)
+                {
+                    <div class="crs-catrow">
+                        <button type="button" class="crs-catname" data-cat-filter="@g.ToLowerInvariant()" title="Show @g">@g</button>
+                    </div>
+                }
+
+                @if (!rightCats.Any())
+                {
+                    <div class="small text-muted px-1">No subject yet.</div>
+                }
+            </div>
+        </div>
+    </aside>
+</div>
+</div>
+
+<div class="modal fade" id="detailModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <div>
+                    <div class="small fw-bold text-uppercase text-muted" id="dmCat"></div>
+                    <h5 class="modal-title" id="dmTitle"></h5>
+                </div>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <div class="fw-bold mb-2" id="dmMeta"></div>
+                <div id="dmMedia"></div>
+                <div id="dmDetail"></div>
+                <div id="dmText" style="white-space:pre-line;overflow-wrap:anywhere"></div>
+            </div>
+        </div>
+    </div>
+</div>
+
+@if (mine != null)
+{
+    var me = mine.Teacher;
+
+    <div id="meUrls" data-save="@Url.Action("SaveMine", "Teacher")"></div>
+
+    <div class="modal fade" id="meModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+            <div class="modal-content">
+                <form id="meForm" novalidate>
+                    @Html.AntiForgeryToken()
+
+                    <div class="modal-header">
+                        <h5 class="modal-title">My profile</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+
+                    <div class="modal-body">
+                        <div id="meError" class="alert alert-danger d-none" role="alert"></div>
+
+                        <div class="mb-3">
+                            <label class="form-label" for="meName">Name</label>
+                            <input id="meName" name="name" class="form-control" maxlength="120" value="@me.Name" />
+                            <div class="form-text">Your ID @(string.IsNullOrWhiteSpace(me.TeacherCode) ? "" : "(" + me.TeacherCode + ")") is set by the admin and cannot be changed.</div>
+                        </div>
+
+                        <div class="mb-3">
+                            <label class="form-label" for="meBio">About</label>
+                            <textarea id="meBio" name="bio" class="form-control" rows="4" maxlength="1000">@me.Bio</textarea>
+                        </div>
+
+                        <div class="row g-3 mb-3">
+                            <div class="col-md-7">
+                                <label class="form-label" for="meDays">Class days</label>
+                                <input id="meDays" name="classDays" class="form-control" maxlength="80" value="@me.ClassDays" placeholder="e.g. Sat, Mon, Wed" />
+                            </div>
+                            <div class="col-md-5">
+                                <label class="form-label" for="meTime">Class time</label>
+                                <input id="meTime" name="classTime" class="form-control" maxlength="40" value="@me.ClassTime" placeholder="e.g. 6:00 PM - 8:00 PM" />
+                            </div>
+                        </div>
+
+                        <div class="mb-3">
+                            <label class="form-label" for="meSubject">Category</label>
+                            <select id="meSubject" name="subject" class="form-select">
+                                <option value="">No category</option>
+                                @foreach (var cat in Model.Categories)
+                                {
+                                    <option value="@cat" selected="@(string.Equals(cat, me.Subject, StringComparison.OrdinalIgnoreCase))">@cat</option>
+                                }
+                            </select>
+                        </div>
+
+                        <div class="mb-1">
+                            <label class="form-label">Courses of this category</label>
+                            <div id="meCourses" class="border rounded p-2" style="max-height:190px;overflow:auto">
+                                @foreach (var co in Model.CourseOptions.Where(x => x.TeacherId == 0 || x.TeacherId == me.Id))
+                                {
+                                    <div class="form-check me-course" data-cat="@co.Category.ToLowerInvariant()">
+                                        <input class="form-check-input" type="checkbox" name="courseIds" value="@co.Id" id="mec@(co.Id)" checked="@(co.TeacherId == me.Id)" />
+                                        <label class="form-check-label" for="mec@(co.Id)">@co.Title</label>
+                                    </div>
+                                }
+                                <div id="meCoursesEmpty" class="small text-muted"></div>
+                            </div>
+                            <div class="form-text">You can take a course that has no teacher yet. Un-tick a course to give it up. A course of another teacher is not shown.</div>
+                        </div>
+                    </div>
+
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                        <button type="submit" class="btn btn-primary" id="meSave">Save</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+}
+
+@if (isAdmin)
+{
+    <div id="crsUrls"
+         data-save="@Url.Action("Save", "Teacher")"
+         data-delete="@Url.Action("Delete", "Teacher")"
+         data-archive="@Url.Action("Archive", "Teacher")"
+         data-restore="@Url.Action("Restore", "Teacher")"></div>
+
+    <div id="ffUrls" data-scope="teacher" data-form="contentForm"
+         data-save="@Url.Action("Save", "FormField")"
+         data-delete="@Url.Action("Delete", "FormField")"
+         data-restore="@Url.Action("Restore", "FormField")"></div>
+
+    <div class="modal fade" id="contentModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+            <div class="modal-content">
+                <form id="contentForm" novalidate>
+                    @Html.AntiForgeryToken()
+                    <input type="hidden" id="cfId" name="id" value="0" />
+
+                    <div class="modal-header">
+                        <h5 class="modal-title" id="contentModalTitle">Add teacher</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+
+                    <div class="modal-body">
+                        <div id="cfError" class="alert alert-danger d-none" role="alert"></div>
+
+                        <div class="row g-3 mb-3">
+                            <div class="col-sm-8">
+                                <label class="form-label" for="cfName">Teacher name</label>
+                                <input id="cfName" name="name" class="form-control" maxlength="120" />
+                            </div>
+                            <div class="col-sm-4">
+                                <label class="form-label" for="cfCode">Teacher ID</label>
+                                <input id="cfCode" name="teacherCode" class="form-control" maxlength="30" placeholder="e.g. T-101" />
+                                <div class="form-text">Blank = the next free ID.</div>
+                            </div>
+                        </div>
+
+                        <div id="cfDupBox" class="alert alert-warning d-none" role="alert">
+                            <div id="cfDupText" class="mb-2"></div>
+                            <button type="button" class="btn btn-sm btn-warning me-2" id="cfDupSame">Save with the same ID</button>
+                            <button type="button" class="btn btn-sm btn-outline-secondary" id="cfDupChange">Change the ID</button>
+                        </div>
+                        <input type="hidden" id="cfAllowDup" name="allowDuplicate" value="false" />
+
+                        <div class="mb-3">
+                            <label class="form-label" for="cfUser">Login account (Teacher role)</label>
+                            <select id="cfUser" name="userId" class="form-select">
+                                <option value="">Not linked</option>
+                                @foreach (var ac in Model.Accounts)
+                                {
+                                    <option value="@ac.Id" data-teacher="@ac.TeacherId">@ac.Label</option>
+                                }
+                            </select>
+                            <div class="form-text">The teacher who signs in with this account can edit this profile. One account belongs to one teacher.</div>
+                        </div>
+
+                        <div class="mb-3">
+                            <label class="form-label" for="cfBio">About (optional)</label>
+                            <textarea id="cfBio" name="bio" class="form-control" rows="3" maxlength="1000"></textarea>
+                        </div>
+
+                        <div class="row g-3 mb-3">
+                            <div class="col-sm-6">
+                                <label class="form-label" for="cfSubject">Category (subject)</label>
+                                <select id="cfSubject" name="subject" class="form-select">
+                                    <option value="">No category</option>
+                                    @foreach (var cat in Model.Categories)
+                                    {
+                                        <option value="@cat">@cat</option>
+                                    }
+                                </select>
+                                <div class="form-text">The categories of the COURSE page.</div>
+                            </div>
+                            <div class="col-sm-6">
+                                <label class="form-label" for="cfYears">Experience (years)</label>
+                                <input id="cfYears" name="experienceYears" type="number" min="0" max="70" class="form-control" value="0" />
+                            </div>
+                        </div>
+
+                        <div class="mb-3">
+                            <label class="form-label" for="cfQual">Qualification</label>
+                            <input id="cfQual" name="qualification" class="form-control" maxlength="200" placeholder="e.g. M.Sc. in Physics" />
+                        </div>
+
+                        <div class="row g-3 mb-3">
+                            <div class="col-md-7">
+                                <label class="form-label" for="cfDays">Class days</label>
+                                <input id="cfDays" name="classDays" class="form-control" maxlength="80" placeholder="e.g. Sat, Mon, Wed" />
+                            </div>
+                            <div class="col-md-5">
+                                <label class="form-label" for="cfTime">Class time</label>
+                                <input id="cfTime" name="classTime" class="form-control" maxlength="40" placeholder="e.g. 6:00 PM - 8:00 PM" />
+                            </div>
+                        </div>
+
+                        <div class="form-check form-switch mb-3">
+                            <input id="cfActive" name="isActive" value="true" type="checkbox" class="form-check-input" checked />
+                            <label class="form-check-label" for="cfActive">Active (an inactive teacher is hidden from visitors)</label>
+                        </div>
+
+                        <div class="mb-3">
+                            <label class="form-label">Courses of this category</label>
+                            <div id="cfCourses" class="border rounded p-2" style="max-height:190px;overflow:auto">
+                                @foreach (var co in Model.CourseOptions)
+                                {
+                                    <div class="form-check cf-course" data-cat="@co.Category.ToLowerInvariant()" data-tid="@co.TeacherId">
+                                        <input class="form-check-input" type="checkbox" name="courseIds" value="@co.Id" id="cfc@(co.Id)" />
+                                        <label class="form-check-label" for="cfc@(co.Id)">
+                                            @co.Title
+                                            @if (co.Teacher != "")
+                                            {
+                                                <span class="text-muted small cf-now">(now: @co.Teacher)</span>
+                                            }
+                                        </label>
+                                    </div>
+                                }
+                                <div id="cfCoursesEmpty" class="small text-muted"></div>
+                            </div>
+                            <div class="form-text">The courses come from the COURSE page. A ticked course gets this teacher.</div>
+                        </div>
+
+                        <div id="ftCustomFields">
+                            @foreach (var cf in customFields)
+                            {
+                                <div class="mb-3 ff-field" data-ff-key="" data-ff-id="@cf.Id">
+                                    <label class="form-label ff-label-row" for="@("ftCf" + cf.Id)"><span class="ff-label-text">@cf.Label</span> <button type="button" class="crs-cat-btn" data-ff="edit" data-id="@cf.Id" data-key="" data-label="@cf.Label" data-kind="@cf.Kind" title="Rename this field" aria-label="Rename this field">&#9998;</button> <button type="button" class="crs-cat-btn crs-cat-del" data-ff="delete" data-id="@cf.Id" data-key="" data-label="@cf.Label" title="Delete this field" aria-label="Delete this field">&#10005;</button></label>
+                                    @if (cf.Kind == "longtext")
+                                    {
+                                        <textarea id="@("ftCf" + cf.Id)" name="@("cf_" + cf.Id)" data-cf="@cf.Id" class="form-control" rows="3" maxlength="2000"></textarea>
+                                    }
+                                    else
+                                    {
+                                        <input id="@("ftCf" + cf.Id)" name="@("cf_" + cf.Id)" data-cf="@cf.Id" class="form-control" maxlength="300" type="@(cf.Kind == "number" ? "number" : cf.Kind == "date" ? "date" : "text")" step="any" />
+                                    }
+                                </div>
+                            }
+                        </div>
+
+                        <div class="mb-3">
+                            <button type="button" class="btn btn-link px-0" data-ff="add">+ Add field</button>
+
+                            <div id="ffPanel" class="border rounded p-2 mt-2 d-none">
+                                <div id="ffError" class="alert alert-danger d-none py-1 px-2 small" role="alert"></div>
+                                <p class="mb-2 d-none" id="ffDeleteText"></p>
+                                <div id="ffFormBox">
+                                    <label class="form-label fw-bold" for="ffLabel">Field name</label>
+                                    <input id="ffLabel" class="form-control mb-2" maxlength="80" />
+                                    <div id="ffKindBox">
+                                        <label class="form-label fw-bold" for="ffKind">Type</label>
+                                        <select id="ffKind" class="form-select mb-2">
+                                            <option value="text">Text</option>
+                                            <option value="longtext">Long text</option>
+                                            <option value="number">Number</option>
+                                            <option value="date">Date</option>
+                                            <option value="link">Link</option>
+                                        </select>
+                                    </div>
+                                </div>
+                                <div class="d-flex gap-2">
+                                    <button type="button" class="btn btn-primary btn-sm" id="ffSave">Save</button>
+                                    <button type="button" class="btn btn-outline-secondary btn-sm" id="ffCancel">Cancel</button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="mb-3">
+                            <label class="form-label" for="cfImage">Photo (optional)</label>
+                            <input id="cfImage" name="imageUrl" class="form-control" maxlength="500" placeholder="Paste a link, or choose a file below" />
+                            <input type="file" class="form-control form-control-sm mt-1" accept="image/*"
+                                   data-upload-for="cfImage" data-upload-kind="image"
+                                   data-upload-url="@Url.Action("Upload", "Media")" data-link-url="@Url.Action("ImageFromLink", "Media")" aria-label="Choose photo from this device" />
+                            <div class="upload-status small text-muted"></div>
+                        </div>
+
+                        <div class="row g-3">
+                            <div class="col-sm-6">
+                                <label class="form-label" for="cfOrder">Display order</label>
+                                <input id="cfOrder" name="displayOrder" type="number" class="form-control" value="0" />
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                        <button type="submit" class="btn btn-primary" id="cfSave">Save</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal fade" id="deleteModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">Delete teacher forever</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div id="cdError" class="alert alert-danger d-none" role="alert"></div>
+                    <p class="mb-0">Delete <strong id="cdTitle"></strong> permanently? This cannot be undone.</p>
+                    @Html.AntiForgeryToken()
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="button" class="btn btn-danger" id="cdConfirm">Delete</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal fade" id="bulkDelModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">Archive selected</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div id="bulkDelError" class="alert alert-danger d-none" role="alert"></div>
+                    <p class="mb-0">Archive <strong id="bulkDelCount"></strong>? They are hidden from visitors and can be restored later.</p>
+                    @Html.AntiForgeryToken()
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="button" class="btn btn-warning" id="bulkDelConfirm">Archive</button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@section Scripts {
+    <script src="~/js/panel-scroll.js" asp-append-version="true"></script>
+    <script src="~/js/home-search.js" asp-append-version="true"></script>
+    <script src="~/js/home-sort.js" asp-append-version="true"></script>
+    <script src="~/js/home-pdf.js" asp-append-version="true"></script>
+    @if (Model.CanRate)
+    {
+        <script src="~/js/teacher-rating.js" asp-append-version="true"></script>
+    }
+    <script src="~/js/card-detail.js" asp-append-version="true"></script>
+    <script src="~/js/home-cards.js" asp-append-version="true"></script>
+    <script src="~/js/teacher-filter.js" asp-append-version="true"></script>
+    @if (mine != null)
+    {
+        <script src="~/js/teacher-me.js" asp-append-version="true"></script>
+    }
+    @if (isAdmin)
+    {
+        <script src="~/js/home-select.js" asp-append-version="true"></script>
+        <script src="~/js/home-upload.js" asp-append-version="true"></script>
+        <script src="~/js/teacher-page.js" asp-append-version="true"></script>
+        <script src="~/js/form-fields.js" asp-append-version="true"></script>
+    }
+}

@@ -1,0 +1,3085 @@
+﻿@using ASPDOTNET.Models
+@inject Microsoft.AspNetCore.Hosting.IWebHostEnvironment Env
+
+@{
+    ViewData["Title"] = "Home";
+
+    var middleContents = ViewBag.MiddleContents as List<HomeContent> ?? new();
+    var rightContents = ViewBag.RightContents as List<HomeContent> ?? new();
+
+    var selectedContent = ViewBag.SelectedContent as HomeContent;
+    var selectedCategory = ViewBag.SelectedCategory as string;
+    var selectedCategoryKey = ViewBag.SelectedCategoryKey as string ?? "";
+    var showStatistics = (bool)(ViewBag.ShowStatistics ?? true);
+
+    var selectedCategoryContents =
+        ViewBag.SelectedCategoryContents as List<HomeContent> ?? new();
+
+    var leftCategories = ViewBag.LeftCategories as List<HomeSection> ?? new();
+    var rightCategories = ViewBag.RightCategories;
+    var stats = ViewBag.Statistics as HomeStatistics ?? new HomeStatistics();
+
+    var isAdmin = User.IsInRole("Admin");
+
+    // the fields of the "Add content" form (an Admin can rename, hide and add them) and what was filled in
+    var ff = ViewBag.FormFields as List<FieldVm> ?? new List<FieldVm>();
+    var ffValues = ViewBag.FormValues as Dictionary<int, Dictionary<int, string>> ?? new Dictionary<int, Dictionary<int, string>>();
+    string L(string key) => ff.FirstOrDefault(x => x.BuiltIn && x.Key == key)?.Label ?? key;
+    bool Hide(string key) => ff.Any(x => x.BuiltIn && x.Key == key && x.Hidden);
+    var customFields = ff.Where(x => !x.BuiltIn && !x.Hidden).ToList();
+
+    var selectedName = leftCategories
+        .FirstOrDefault(x => x.Key == selectedCategoryKey)?.Name
+        ?? selectedContent?.Category
+        ?? selectedCategory
+        ?? "";
+
+    var isReminder = !showStatistics && selectedCategoryKey == "reminder";
+    var reminders = ViewBag.Reminders as List<Reminder> ?? new List<Reminder>();
+    var reminderCats = ViewBag.ReminderCategories as List<string> ?? new List<string>();
+
+    var useCards = !showStatistics && !isReminder && selectedCategoryKey != "history";
+
+    // History keeps a single item: no "add" once it has one.
+    var historyFull = selectedCategoryKey == "history" &&
+                      leftCategories.Any(x => x.Key == "history" && x.Count >= 1);
+
+    // Reminder figures for the Statistics page (server local day).
+    var remToday = DateTime.Today;
+    int remPast = reminders.Count(r => r.EventAt.ToLocalTime() < remToday);
+    int remPresent = reminders.Count(r => r.EventAt.ToLocalTime() >= remToday && r.EventAt.ToLocalTime() < remToday.AddDays(1));
+    int remUpcoming = reminders.Count(r => r.EventAt.ToLocalTime() >= remToday.AddDays(1));
+    var remByCategory = reminders
+        .GroupBy(r => string.IsNullOrWhiteSpace(r.Category) ? "No category" : r.Category!.Trim(), StringComparer.OrdinalIgnoreCase)
+        .Select(g => new { Name = g.Key, Count = g.Count() })
+        .OrderByDescending(x => x.Count)
+        .ThenBy(x => x.Name)
+        .ToList();
+    var remNext = reminders
+        .Where(r => r.EventAt > DateTime.UtcNow)
+        .OrderBy(r => r.EventAt)
+        .Take(5)
+        .ToList();
+    var userRoleCounts = ViewBag.UserRoleCounts as Dictionary<string, int> ?? new Dictionary<string, int>();
+    int userTotal = userRoleCounts.Values.Sum();
+
+    // Makes a typed link usable: adds https:// when it is missing; site paths (/uploads/..) stay as they are.
+    string NormalizeLink(string? url)
+    {
+        url = (url ?? "").Trim().Trim('"', '\'');
+
+        if (url.Length == 0)
+            return "";
+
+        if (url.StartsWith("//"))
+            url = "https:" + url;
+        else if (url.StartsWith("/"))
+            return url;
+        else if (!System.Text.RegularExpressions.Regex.IsMatch(url, @"^[a-zA-Z][a-zA-Z0-9+.\-]*://"))
+            url = "https://" + url;
+
+        return Uri.TryCreate(url, UriKind.Absolute, out var nUri) &&
+               (nUri.Scheme == Uri.UriSchemeHttp || nUri.Scheme == Uri.UriSchemeHttps)
+            ? url
+            : "";
+    }
+
+    // Turns a video link into something the page can show.
+    (string Kind, string Src) VideoInfo(string? url)
+    {
+        string vLink = NormalizeLink(url);
+
+        if (vLink.Length == 0)
+            return ("", "");
+
+        if (vLink.StartsWith("/"))
+        {
+            string vRelExt = System.IO.Path.GetExtension(vLink.Split('?')[0]).ToLowerInvariant();
+            return vRelExt == ".mp4" || vRelExt == ".webm" || vRelExt == ".ogg" || vRelExt == ".mov"
+                ? ("file", vLink)
+                : ("link", vLink);
+        }
+
+        var vUri = new Uri(vLink);
+        string vHost = vUri.Host.ToLowerInvariant();
+        string vPath = vUri.AbsolutePath.Trim('/');
+
+        if (vHost.EndsWith("youtu.be"))
+        {
+            string vShort = vPath.Split('/')[0];
+            vShort = new string(vShort.Where(ch => char.IsLetterOrDigit(ch) || ch == '_' || ch == '-').ToArray());
+            return vShort.Length > 0 ? ("embed", "https://www.youtube.com/embed/" + vShort) : ("link", vUri.AbsoluteUri);
+        }
+
+        if (vHost.EndsWith("youtube.com"))
+        {
+            string vId = "";
+            var vQuery = System.Web.HttpUtility.ParseQueryString(vUri.Query);
+
+            if (!string.IsNullOrEmpty(vQuery["v"]))
+            {
+                vId = vQuery["v"]!;
+            }
+            else
+            {
+                var vSeg = vPath.Split('/');
+
+                if (vSeg.Length >= 2 && (vSeg[0] == "shorts" || vSeg[0] == "embed" || vSeg[0] == "live"))
+                    vId = vSeg[1];
+            }
+
+            vId = new string(vId.Where(ch => char.IsLetterOrDigit(ch) || ch == '_' || ch == '-').ToArray());
+            return vId.Length > 0 ? ("embed", "https://www.youtube.com/embed/" + vId) : ("link", vUri.AbsoluteUri);
+        }
+
+        if (vHost.EndsWith("vimeo.com"))
+        {
+            string vLast = vPath.Split('/').LastOrDefault() ?? "";
+            return vLast.Length > 0 && vLast.All(char.IsDigit)
+                ? ("embed", "https://player.vimeo.com/video/" + vLast)
+                : ("link", vUri.AbsoluteUri);
+        }
+
+        string vExt = System.IO.Path.GetExtension(vPath).ToLowerInvariant();
+
+        if (vExt == ".mp4" || vExt == ".webm" || vExt == ".ogg" || vExt == ".mov")
+            return ("file", vUri.AbsoluteUri);
+
+        return ("link", vUri.AbsoluteUri);
+    }
+
+    string ReminderIso(DateTime d) =>
+        DateTime.SpecifyKind(d, DateTimeKind.Utc)
+            .ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+
+    var reminderJson = System.Text.Json.JsonSerializer.Serialize(
+        reminders.Select(r => new
+        {
+            id = r.Id,
+            title = r.Title,
+            details = r.Details ?? "",
+            image = NormalizeLink(r.ImageUrl),
+            video = NormalizeLink(r.VideoUrl),
+            category = r.Category ?? "",
+            repeat = r.Repeat ?? "none",
+            at = ReminderIso(r.EventAt)
+        }));
+
+    var categoryUrl = Url.Action("Index", "Home", new { category = selectedCategoryKey }) ?? "/";
+
+    string[] palette = { "#2563eb", "#16a34a", "#7c3aed", "#0d9488", "#db2777", "#ea580c", "#4f46e5", "#ca8a04" };
+
+    string Donut(IList<int> values, IList<string> colors)
+    {
+        int total = values.Sum();
+        if (total <= 0) return "conic-gradient(#d9dee7 0 100%)";
+        double start = 0;
+        var parts = new List<string>();
+        for (int i = 0; i < values.Count; i++)
+        {
+            if (values[i] <= 0) continue;
+            double end = start + values[i] * 100.0 / total;
+            parts.Add(colors[i] + " " + start.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + "% " + end.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + "%");
+            start = end;
+        }
+        return "conic-gradient(" + string.Join(",", parts) + ")";
+    }
+
+    int Pct(int value, int total) => total <= 0 ? 0 : (int)Math.Round(value * 100.0 / total);
+
+    int shownDraft = isAdmin ? stats.TotalDraft : 0;
+    int shownTotal = isAdmin ? stats.TotalContents : stats.TotalPublished;
+}
+
+<style>
+    .container.home-page {
+        max-width: none;
+        padding: 24px 10px 45px;
+    }
+
+    .home-hero {
+        padding: 32px;
+        margin-bottom: 24px;
+        border: 1px solid var(--bs-border-color);
+        border-radius: 18px;
+        background: linear-gradient(120deg, rgba(var(--bs-primary-rgb),.16), rgba(var(--bs-primary-rgb),.04));
+        position: relative;
+        overflow: hidden;
+    }
+
+        .home-hero.has-photo::before {
+            content: "";
+            position: absolute;
+            inset: 0 0 0 45%;
+            background: var(--hero-image) center/cover no-repeat;
+            opacity: .18;
+        }
+
+        .home-hero > * {
+            position: relative;
+        }
+
+    .eyebrow {
+        color: var(--bs-primary);
+        font-size: 12px;
+        font-weight: 800;
+        letter-spacing: 3px;
+    }
+
+    .home-hero h1 {
+        font-size: clamp(28px,4vw,44px);
+        font-weight: 800;
+        margin: 8px 0;
+    }
+
+    .home-hero p {
+        color: var(--bs-secondary-color);
+        margin: 0;
+    }
+
+    .home-grid {
+        display: grid;
+        grid-template-columns: 260px minmax(0,1fr) 320px;
+        gap: 18px;
+        align-items: start;
+    }
+
+    .home-panel {
+        min-width: 0;
+        overflow: hidden;
+        border: 1px solid var(--bs-border-color);
+        border-radius: 16px;
+        background: var(--bs-body-bg);
+        box-shadow: 0 6px 22px rgba(0,0,0,.05);
+    }
+
+    .panel-head {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        padding: 15px 17px;
+        color: white;
+        font-weight: 800;
+        font-size: 14px;
+        letter-spacing: 1px;
+        text-transform: uppercase;
+        background: var(--bs-primary);
+    }
+
+        .panel-head.info {
+            background: var(--nav-1, #6d28d9);
+        }
+
+    .panel-body {
+        padding: 14px;
+    }
+
+    .middle-panel .panel-body {
+        min-height: 440px;
+        padding: 22px;
+    }
+
+    .side-option {
+        display: flex;
+        align-items: center;
+        gap: 11px;
+        padding: 12px 10px;
+        margin-bottom: 7px;
+        border: 1px solid var(--bs-border-color);
+        border-radius: 11px;
+        color: var(--bs-body-color);
+        text-decoration: none;
+        transition: .2s;
+    }
+
+        .side-option:hover,
+        .side-option.active {
+            border-color: var(--bs-primary);
+            background: rgba(var(--bs-primary-rgb),.08);
+            color: var(--bs-primary);
+        }
+
+    .side-icon {
+        display: flex;
+        flex: 0 0 36px;
+        width: 36px;
+        height: 36px;
+        align-items: center;
+        justify-content: center;
+        border-radius: 10px;
+        color: var(--bs-primary);
+        background: rgba(var(--bs-primary-rgb),.12);
+        font-size: 18px;
+    }
+
+    .side-label {
+        min-width: 0;
+        flex: 1;
+    }
+
+        .side-label strong {
+            display: block;
+            overflow-wrap: anywhere;
+            font-size: 14px;
+        }
+
+        .side-label small {
+            color: var(--bs-secondary-color);
+            font-size: 11px;
+        }
+
+    .side-arrow {
+        color: var(--bs-secondary-color);
+    }
+
+    .middle-actions {
+        display: grid;
+        grid-template-columns: repeat(auto-fit,minmax(145px,1fr));
+        gap: 10px;
+        margin-bottom: 22px;
+        padding-bottom: 20px;
+        border-bottom: 1px solid var(--bs-border-color);
+    }
+
+    .middle-action {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 13px;
+        border: 1px solid var(--bs-border-color);
+        border-radius: 12px;
+        color: var(--bs-body-color);
+        text-decoration: none;
+        transition: .2s;
+    }
+
+        .middle-action:hover,
+        .middle-action.active {
+            border-color: var(--bs-primary);
+            background: rgba(var(--bs-primary-rgb),.08);
+            color: var(--bs-primary);
+        }
+
+        .middle-action strong {
+            font-size: 14px;
+        }
+
+        .middle-action small {
+            color: var(--bs-secondary-color);
+            font-size: 11px;
+        }
+
+    .content-badge {
+        display: inline-block;
+        padding: 5px 11px;
+        margin-bottom: 12px;
+        border-radius: 30px;
+        background: rgba(var(--bs-primary-rgb),.12);
+        color: var(--bs-primary);
+        font-size: 11px;
+        font-weight: 800;
+        text-transform: uppercase;
+    }
+
+    .content-title {
+        font-size: clamp(23px,3vw,34px);
+        font-weight: 800;
+        margin-bottom: 15px;
+        overflow-wrap: anywhere;
+    }
+
+    .content-image {
+        display: block;
+        width: 100%;
+        max-height: 300px;
+        object-fit: cover;
+        border-radius: 13px;
+        margin-bottom: 18px;
+    }
+
+    /* fields that an Admin added to the "Add content" form */
+    .cc-info {
+        margin: 6px 0;
+        font-size: .85rem;
+        color: #475569;
+    }
+
+        .cc-info i {
+            font-style: normal;
+            font-weight: 600;
+            margin-right: 4px;
+        }
+
+            .cc-info i::after {
+                content: ":";
+            }
+
+    .ff-label-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+    }
+
+        .ff-label-row .crs-cat-btn {
+            background: transparent;
+            border: 0;
+            padding: 0 4px;
+            line-height: 1;
+            cursor: pointer;
+            color: #0d6efd;
+        }
+
+        .ff-label-row .crs-cat-del {
+            color: #dc3545;
+        }
+
+    .content-body {
+        color: var(--bs-secondary-color);
+        font-size: 15px;
+        line-height: 1.85;
+        white-space: pre-line;
+        overflow-wrap: anywhere;
+    }
+
+    .content-button {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 20px;
+        padding: 11px 18px;
+        border-radius: 9px;
+        background: var(--bs-primary);
+        color: white;
+        text-decoration: none;
+        font-weight: 700;
+    }
+
+        .content-button:hover {
+            color: white;
+            opacity: .9;
+        }
+
+    .draft-label {
+        display: inline-block;
+        padding: 5px 10px;
+        margin-bottom: 12px;
+        border-radius: 20px;
+        background: #fff0d5;
+        color: #946200;
+        font-size: 11px;
+        font-weight: 800;
+    }
+
+    .empty-content {
+        min-height: 300px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        color: var(--bs-secondary-color);
+    }
+
+    .empty-icon {
+        font-size: 42px;
+        margin-bottom: 12px;
+    }
+
+    .panel-empty {
+        padding: 12px 5px;
+        color: var(--bs-secondary-color);
+        font-size: 13px;
+        line-height: 1.7;
+    }
+
+    .admin-content-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-top: 22px;
+        padding-top: 16px;
+        border-top: 1px solid var(--bs-border-color);
+    }
+
+    .category-heading {
+        font-size: 13px;
+        font-weight: 800;
+        color: var(--bs-secondary-color);
+        text-transform: uppercase;
+        letter-spacing: 1px;
+        margin-bottom: 14px;
+    }
+
+    @@media (max-width: 991px) {
+        .home-grid {
+            grid-template-columns: 1fr 1fr;
+        }
+
+        .middle-panel {
+            grid-column: 1 / -1;
+            grid-row: 1;
+        }
+    }
+
+    @@media (max-width: 575px) {
+        .home-hero {
+            padding: 23px 19px;
+        }
+
+        .home-grid {
+            grid-template-columns: 1fr;
+        }
+
+        .middle-panel {
+            grid-column: auto;
+            grid-row: auto;
+        }
+
+            .middle-panel .panel-body {
+                min-height: 280px;
+                padding: 17px;
+            }
+    }
+
+    .stat-cards {
+        display: grid;
+        grid-template-columns: repeat(auto-fit,minmax(130px,1fr));
+        gap: 12px;
+        margin-bottom: 18px;
+    }
+
+    .stat-card {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        padding: 14px 15px;
+        border-radius: 12px;
+        color: #fff;
+    }
+
+        .stat-card strong {
+            font-size: 26px;
+            line-height: 1.1;
+            font-weight: 800;
+        }
+
+        .stat-card span {
+            font-size: 12px;
+            opacity: .92;
+        }
+
+    .stat-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit,minmax(230px,1fr));
+        gap: 14px;
+        margin-bottom: 14px;
+    }
+
+    .stat-box {
+        min-width: 0;
+        padding: 14px;
+        border: 1px solid var(--bs-border-color);
+        border-radius: 12px;
+    }
+
+        .stat-box h6 {
+            margin: 0 0 12px;
+            font-size: 13px;
+            font-weight: 800;
+        }
+
+    .donut-wrap {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        flex-wrap: wrap;
+    }
+
+    .donut {
+        flex: 0 0 110px;
+        width: 110px;
+        height: 110px;
+        border-radius: 50%;
+        position: relative;
+    }
+
+        .donut::after {
+            content: "";
+            position: absolute;
+            inset: 24px;
+            border-radius: 50%;
+            background: var(--bs-body-bg);
+        }
+
+    .legend {
+        display: grid;
+        gap: 5px;
+        font-size: 12px;
+        min-width: 0;
+    }
+
+        .legend div {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .legend i {
+            flex: 0 0 10px;
+            width: 10px;
+            height: 10px;
+            border-radius: 3px;
+        }
+
+        .legend b {
+            margin-left: auto;
+            padding-left: 8px;
+        }
+
+    .bars {
+        display: flex;
+        align-items: flex-end;
+        gap: 8px;
+        height: 130px;
+        padding-top: 18px;
+        border-bottom: 1px solid var(--bs-border-color);
+    }
+
+    .bar-col {
+        flex: 1;
+        min-width: 0;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        justify-content: flex-end;
+        align-items: center;
+    }
+
+    .bar-fill {
+        width: 100%;
+        max-width: 34px;
+        border-radius: 5px 5px 0 0;
+        min-height: 2px;
+    }
+
+    .bar-val {
+        font-size: 11px;
+        font-weight: 800;
+        margin-bottom: 2px;
+    }
+
+    .bar-names {
+        display: flex;
+        gap: 8px;
+        margin-top: 5px;
+    }
+
+        .bar-names span {
+            flex: 1;
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            text-align: center;
+            font-size: 10px;
+            color: var(--bs-secondary-color);
+        }
+
+    .updated-list {
+        display: grid;
+        gap: 7px;
+        font-size: 12px;
+    }
+
+        .updated-list div {
+            display: flex;
+            justify-content: space-between;
+            gap: 8px;
+        }
+
+        .updated-list span {
+            color: var(--bs-secondary-color);
+        }
+
+    .middle-admin-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 18px;
+        padding-bottom: 16px;
+        border-bottom: 1px solid var(--bs-border-color);
+    }
+
+        .middle-admin-bar form {
+            margin: 0;
+        }
+
+    .stat-note {
+        margin-top: 10px;
+        font-size: 12px;
+        color: var(--bs-secondary-color);
+    }
+
+    .home-panel,
+    .side-option,
+    .middle-action,
+    .stat-box {
+        border-width: 2px;
+        border-style: solid;
+        border-color: rgba(var(--bs-primary-rgb), .5);
+    }
+
+    .stat-card {
+        border: 2px solid rgba(0,0,0,.22);
+    }
+
+    .side-option:hover,
+    .side-option.active,
+    /* Wide screens: the three columns fill the window below the menu and each one scrolls by itself */
+    @@media (min-width: 1200px) {
+        .home-grid {
+            height: var(--crs-h, calc(100vh - 150px));
+            align-items: stretch;
+            grid-template-rows: minmax(0, 1fr);
+        }
+
+        .left-stack,
+        .right-stack {
+            align-self: stretch;
+            align-content: start;
+            position: static;
+            max-height: none;
+            min-height: 0;
+            overflow-y: auto;
+            overscroll-behavior: contain;
+            scrollbar-width: thin;
+        }
+
+        .middle-panel {
+            display: flex;
+            flex-direction: column;
+            min-height: 0;
+        }
+
+            .middle-panel > .panel-head {
+                flex: 0 0 auto;
+            }
+
+            .middle-panel > .panel-body {
+                flex: 1 1 auto;
+                min-height: 0;
+                overflow-y: auto;
+                overscroll-behavior: contain;
+                scrollbar-width: thin;
+            }
+    }
+
+    .middle-action:hover,
+    .middle-action.active {
+        border-color: var(--bs-primary);
+    }
+
+    .icon-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 40px;
+        height: 40px;
+        padding: 0;
+        border: 2px solid transparent;
+        border-radius: 10px;
+        color: #fff;
+        text-decoration: none;
+        cursor: pointer;
+        transition: .15s;
+    }
+
+        .icon-btn:hover {
+            color: #fff;
+            opacity: .88;
+            transform: translateY(-1px);
+        }
+
+        .icon-btn svg {
+            width: 20px;
+            height: 20px;
+            fill: none;
+            stroke: currentColor;
+            stroke-width: 2;
+            stroke-linecap: round;
+            stroke-linejoin: round;
+        }
+
+    .icon-add {
+        background: #16a34a;
+    }
+
+    .icon-edit {
+        background: #2563eb;
+    }
+
+    .icon-delete {
+        background: #dc3545;
+    }
+
+    .icon-pdf {
+        background: #ea580c;
+    }
+
+    .stats-head {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 14px;
+    }
+
+        .stats-head .category-heading {
+            margin-bottom: 0;
+            align-self: center;
+        }
+
+    .left-stack,
+    .right-stack {
+        display: grid;
+        gap: 18px;
+        min-width: 0;
+    }
+
+    /* The right column stays in view; the left column shows every option with no inner scroll bar */
+    @@media (min-width: 992px) {
+        .left-stack,
+        .right-stack {
+            align-self: start;
+        }
+
+        .right-stack {
+            position: sticky;
+            top: 12px;
+            max-height: calc(100vh - 24px);
+            overflow-y: auto;
+        }
+    }
+
+    .nav-scroll .side-option {
+        padding: 6px 10px;
+        margin-bottom: 4px;
+    }
+
+    .nav-scroll .side-label small {
+        font-size: 11px;
+    }
+
+    /* Reminder time badge on the picture */
+    .cc-media {
+        position: relative;
+    }
+
+    .rem-badge {
+        position: absolute;
+        top: 6px;
+        left: 6px;
+        z-index: 2;
+        padding: 2px 9px;
+        border-radius: 999px;
+        color: #fff;
+        font-size: 11px;
+        font-weight: 800;
+        line-height: 1.5;
+        box-shadow: 0 1px 4px rgba(0, 0, 0, .35);
+    }
+
+        .rem-badge.past {
+            background: #6b7280;
+        }
+
+        .rem-badge.now {
+            background: #dc2626;
+        }
+
+        .rem-badge.soon {
+            background: #ea580c;
+        }
+
+        .rem-badge.future {
+            background: #16a34a;
+        }
+
+    .cal-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 8px;
+        font-weight: 800;
+        font-size: 14px;
+    }
+
+    .cal-nav {
+        width: 28px;
+        height: 28px;
+        border: 2px solid rgba(var(--bs-primary-rgb), .5);
+        border-radius: 8px;
+        background: transparent;
+        color: var(--bs-body-color);
+        line-height: 1;
+        cursor: pointer;
+    }
+
+        .cal-nav:hover {
+            border-color: var(--bs-primary);
+            color: var(--bs-primary);
+        }
+
+    .cal-grid {
+        display: grid;
+        grid-template-columns: repeat(7, 1fr);
+        gap: 3px;
+        text-align: center;
+        font-size: 12px;
+    }
+
+        .cal-grid .dow {
+            font-weight: 800;
+            color: var(--bs-secondary-color);
+            padding: 3px 0;
+        }
+
+        .cal-grid .day {
+            padding: 5px 0;
+            border-radius: 8px;
+        }
+
+            .cal-grid .day.today {
+                background: var(--bs-primary);
+                color: #fff;
+                font-weight: 800;
+            }
+
+    .clock-time {
+        font-size: 26px;
+        font-weight: 800;
+        line-height: 1.1;
+    }
+
+    .clock-date {
+        color: var(--bs-secondary-color);
+        font-size: 13px;
+    }
+
+    .mini-row {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 7px 0;
+        font-size: 13px;
+        border-bottom: 1px dashed var(--bs-border-color);
+    }
+
+        .mini-row:last-child {
+            border-bottom: 0;
+        }
+
+        .mini-row span {
+            color: var(--bs-secondary-color);
+        }
+
+    .cal-pick {
+        display: flex;
+        flex: 1;
+        gap: 6px;
+        min-width: 0;
+        margin: 0 6px;
+    }
+
+        .cal-pick select {
+            flex: 1.4;
+            min-width: 0;
+            border-width: 2px;
+        }
+
+        .cal-pick input {
+            flex: 1;
+            min-width: 0;
+            border-width: 2px;
+        }
+
+    .cal-grid .day {
+        cursor: pointer;
+    }
+
+        .cal-grid .day:hover {
+            background: rgba(var(--bs-primary-rgb), .15);
+        }
+
+        .cal-grid .day.selected {
+            outline: 2px solid var(--bs-primary);
+        }
+
+    .cal-goto {
+        display: flex;
+        gap: 6px;
+        margin-top: 10px;
+    }
+
+        .cal-goto input {
+            flex: 1;
+            min-width: 0;
+            border-width: 2px;
+        }
+
+    .cal-today {
+        padding: 0 12px;
+        border: 2px solid rgba(var(--bs-primary-rgb), .5);
+        border-radius: 8px;
+        background: transparent;
+        color: var(--bs-body-color);
+        font-size: 12px;
+        font-weight: 800;
+        cursor: pointer;
+    }
+
+        .cal-today:hover {
+            border-color: var(--bs-primary);
+            color: var(--bs-primary);
+        }
+
+    .cal-selected {
+        margin-top: 8px;
+        font-size: 12px;
+        color: var(--bs-secondary-color);
+        min-height: 16px;
+    }
+
+    .cal-month {
+        flex: 1;
+        min-width: 0;
+        margin: 0 6px;
+        border-width: 2px;
+    }
+
+    .cal-year-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 8px;
+        font-size: 12px;
+        font-weight: 800;
+    }
+
+        .cal-year-row input {
+            flex: 1;
+            min-width: 0;
+            border-width: 2px;
+            text-align: center;
+        }
+
+    .title-cards {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+        gap: 12px;
+        margin-bottom: 18px;
+    }
+
+    .title-card {
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        gap: 2px;
+        min-height: 78px;
+        padding: 14px 15px;
+        border: 2px solid rgba(0,0,0,.22);
+        border-radius: 12px;
+        color: #fff;
+        text-decoration: none;
+        transition: .15s;
+    }
+
+        .title-card strong {
+            font-size: 16px;
+            font-weight: 800;
+            line-height: 1.25;
+            overflow-wrap: anywhere;
+        }
+
+        .title-card span {
+            font-size: 11px;
+            opacity: .9;
+        }
+
+        .title-card:hover {
+            color: #fff;
+            opacity: .92;
+            transform: translateY(-1px);
+        }
+
+        .title-card.active {
+            outline: 3px solid var(--bs-body-color);
+            outline-offset: 2px;
+        }
+
+    .middle-toolbar {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin-bottom: 18px;
+    }
+
+    .home-search {
+        flex: 1;
+        min-width: 0;
+        height: 44px;
+        padding: 0 16px;
+        border: 3px solid var(--bs-primary);
+        border-radius: 12px;
+        background: var(--bs-body-bg);
+        color: var(--bs-body-color);
+        font-size: 15px;
+        font-weight: 700;
+    }
+
+        .home-search:focus {
+            outline: none;
+            box-shadow: 0 0 0 4px rgba(var(--bs-primary-rgb), .2);
+        }
+
+    .toolbar-actions {
+        display: flex;
+        flex: 0 0 auto;
+        align-items: center;
+        gap: 8px;
+        margin-left: auto;
+    }
+
+    .search-empty {
+        margin: -4px 0 16px;
+        font-size: 13px;
+        color: var(--bs-secondary-color);
+    }
+
+    .icon-btn.sm {
+        width: 34px;
+        height: 34px;
+        border-radius: 9px;
+    }
+
+        .icon-btn.sm svg {
+            width: 17px;
+            height: 17px;
+        }
+
+    .content-cards {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 14px;
+    }
+
+    .content-card {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        overflow: hidden;
+        border: 3px solid rgba(var(--bs-primary-rgb), .55);
+        border-radius: 16px;
+        background: var(--bs-body-bg);
+        cursor: pointer;
+        transition: .15s;
+    }
+
+        .content-card:hover {
+            border-color: var(--bs-primary);
+            transform: translateY(-2px);
+        }
+
+    .cc-media {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        aspect-ratio: 4 / 3;
+        overflow: hidden;
+    }
+
+        .cc-media img {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+
+    .cc-initial {
+        color: rgba(255,255,255,.92);
+        font-size: 54px;
+        font-weight: 800;
+        line-height: 1;
+    }
+
+    .cc-draft {
+        position: absolute;
+        top: 8px;
+        left: 8px;
+        padding: 3px 9px;
+        border-radius: 20px;
+        background: #fff0d5;
+        color: #946200;
+        font-size: 11px;
+        font-weight: 800;
+    }
+
+    .cc-body {
+        display: flex;
+        flex: 1;
+        flex-direction: column;
+        gap: 4px;
+        padding: 12px 13px 13px;
+    }
+
+    .cc-cat {
+        color: var(--bs-secondary-color);
+        font-size: 11px;
+        font-weight: 800;
+        letter-spacing: .6px;
+        text-transform: uppercase;
+    }
+
+    .cc-title {
+        margin: 0;
+        font-size: 16px;
+        font-weight: 800;
+        line-height: 1.3;
+        overflow-wrap: anywhere;
+    }
+
+    .cc-desc {
+        margin: 0;
+        color: var(--bs-secondary-color);
+        font-size: 13px;
+        line-height: 1.55;
+        white-space: pre-line;
+        overflow-wrap: anywhere;
+        display: -webkit-box;
+        -webkit-line-clamp: 3;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+    }
+
+    .content-card.expanded .cc-desc {
+        -webkit-line-clamp: unset;
+        display: block;
+    }
+
+    /* Closed box: only the picture / logo, the title and the icons. Click opens everything. */
+    .content-card:not(.expanded) .cc-cat,
+    .content-card:not(.expanded) .cc-desc,
+    .content-card:not(.expanded) .rem-count {
+        display: none;
+    }
+
+    /* Closed box: half picture, half title + date + icons. */
+    .content-card:not(.expanded) {
+        aspect-ratio: 1 / 1;
+    }
+
+        .content-card:not(.expanded) .cc-media {
+            flex: 0 0 50%;
+            aspect-ratio: auto;
+        }
+
+        .content-card:not(.expanded) .cc-initial {
+            font-size: 40px;
+        }
+
+        .content-card:not(.expanded) .cc-body {
+            min-height: 0;
+            padding: 8px 11px 9px;
+            gap: 2px;
+        }
+
+        .content-card:not(.expanded) .cc-title {
+            font-size: 15px;
+            flex: 0 0 auto;
+            line-height: 1.4;
+            padding-bottom: 1px;
+            display: -webkit-box;
+            -webkit-line-clamp: 1;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
+        }
+
+        .content-card:not(.expanded) .cc-actions {
+            padding-top: 4px;
+        }
+
+    .cc-video {
+        margin-top: 8px;
+    }
+
+        .cc-video iframe,
+        .cc-video video {
+            display: block;
+            width: 100%;
+            aspect-ratio: 16 / 9;
+            border: 0;
+            border-radius: 10px;
+            background: #000;
+        }
+
+    .content-card:not(.expanded) .cc-video {
+        display: none;
+    }
+
+    .cc-play {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        z-index: 2;
+        width: 46px;
+        height: 46px;
+        margin: -23px 0 0 -23px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 0 0 0 3px;
+        border: 2px solid #fff;
+        border-radius: 50%;
+        background: rgba(0,0,0,.6);
+        color: #fff;
+        font-size: 17px;
+        cursor: pointer;
+    }
+
+        .cc-play:hover {
+            background: #dc2626;
+        }
+
+    .cc-player-wrap {
+        position: absolute;
+        inset: 0;
+        z-index: 4;
+        background: #000;
+    }
+
+    .cc-player {
+        display: block;
+        width: 100%;
+        height: 100%;
+        border: 0;
+        object-fit: contain;
+        background: #000;
+    }
+
+    .cc-player-close {
+        position: absolute;
+        top: 4px;
+        right: 4px;
+        z-index: 5;
+        width: 26px;
+        height: 26px;
+        padding: 0;
+        border: 0;
+        border-radius: 50%;
+        background: rgba(0,0,0,.65);
+        color: #fff;
+        font-size: 18px;
+        line-height: 1;
+        cursor: pointer;
+    }
+
+    .dm-image {
+        display: block;
+        max-width: 100%;
+        max-height: 60vh;
+        margin: 0 auto 12px;
+        border-radius: 10px;
+    }
+
+    .dm-video {
+        display: block;
+        width: 100%;
+        aspect-ratio: 16 / 9;
+        border: 0;
+        border-radius: 10px;
+        background: #000;
+    }
+
+    .cc-date,
+    .rem-when {
+        color: var(--bs-secondary-color);
+        font-size: 12px;
+        font-weight: 700;
+    }
+
+    .content-card:not(.expanded) .rem-count-wrap {
+        display: none;
+    }
+
+    .cc-actions {
+        display: flex;
+        justify-content: flex-end;
+        gap: 8px;
+        margin-top: auto;
+        padding-top: 10px;
+    }
+
+    @@media (max-width: 1199px) {
+        .content-cards {
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+        }
+    }
+
+    @@media (max-width: 767px) {
+        .content-cards {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+    }
+
+    @@media (max-width: 479px) {
+        .content-cards {
+            grid-template-columns: 1fr;
+        }
+    }
+
+    .icon-folder {
+        background: #7c3aed;
+    }
+
+    .icon-select {
+        background: #0891b2;
+    }
+
+    .icon-view {
+        background: #0d9488;
+    }
+
+    .bulk-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 10px;
+        padding: 8px 12px;
+        border: 2px solid #dc2626;
+        border-radius: 10px;
+        background: #fef2f2;
+    }
+
+        .bulk-bar.d-none {
+            display: none;
+        }
+
+    .bulk-count {
+        font-weight: 700;
+        margin-right: auto;
+    }
+
+    .content-card {
+        position: relative;
+    }
+
+    .sel-box {
+        display: none;
+        position: absolute;
+        top: 8px;
+        left: 8px;
+        z-index: 3;
+        width: 26px;
+        height: 26px;
+        align-items: center;
+        justify-content: center;
+        border: 2px solid #fff;
+        border-radius: 7px;
+        background: rgba(0,0,0,.45);
+        color: transparent;
+        font-weight: 800;
+    }
+
+    .selecting .sel-box {
+        display: inline-flex;
+    }
+
+    .selecting .content-card {
+        cursor: pointer;
+    }
+
+    .content-card.selected {
+        outline: 4px solid #dc2626;
+        outline-offset: -2px;
+    }
+
+        .content-card.selected .sel-box {
+            background: #dc2626;
+            color: #fff;
+        }
+
+    /* ---------- Reminder ---------- */
+    .stat-section {
+        margin: 6px 0 10px;
+        font-weight: 800;
+        letter-spacing: .06em;
+        text-transform: uppercase;
+    }
+
+    .rem-status {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-bottom: 10px;
+    }
+
+    .rem-status {
+        align-items: center;
+    }
+
+    .rem-find {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        margin-left: 6px;
+        padding-left: 12px;
+        border-left: 2px solid var(--bs-primary);
+        font-weight: 700;
+        font-size: .85rem;
+    }
+
+        .rem-find input {
+            border: 2px solid var(--bs-primary);
+            border-radius: 8px;
+            padding: 2px 8px;
+            font-size: .85rem;
+            background: #fff;
+        }
+
+    .rem-sort,
+    .sort-row {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-weight: 700;
+        font-size: .85rem;
+    }
+
+    .rem-sort {
+        margin-left: auto;
+    }
+
+        .rem-sort select,
+        .sort-row select {
+            width: auto;
+            border: 2px solid var(--bs-primary);
+            border-radius: 8px;
+        }
+
+    .sort-row {
+        display: flex;
+        justify-content: flex-end;
+        margin: 0 0 10px;
+    }
+
+    .rem-chip {
+        border: 2px solid var(--bs-primary);
+        background: #fff;
+        color: var(--bs-primary);
+        border-radius: 999px;
+        padding: 4px 16px;
+        font-weight: 700;
+        font-size: .85rem;
+        cursor: pointer;
+    }
+
+        .rem-chip.active {
+            background: var(--bs-primary);
+            color: #fff;
+        }
+
+    .rem-when {
+        font-size: .8rem;
+        font-weight: 600;
+        opacity: .85;
+        margin-bottom: 4px;
+    }
+
+    .rem-count {
+        display: inline-block;
+        font-size: .78rem;
+        font-weight: 700;
+        padding: 2px 10px;
+        border-radius: 999px;
+        margin-bottom: 6px;
+        color: #fff;
+        background: #2563eb;
+    }
+
+        .rem-count.past {
+            background: #6b7280;
+        }
+
+        .rem-count.now {
+            background: #dc2626;
+        }
+
+        .rem-count.soon {
+            background: #ea580c;
+        }
+
+    .cal-grid .day.has-event {
+        position: relative;
+        font-weight: 800;
+    }
+
+        .cal-grid .day.has-event::after {
+            content: "";
+            position: absolute;
+            left: 50%;
+            bottom: 2px;
+            width: 5px;
+            height: 5px;
+            margin-left: -2.5px;
+            border-radius: 50%;
+            background: #dc2626;
+        }
+
+    .cal-events {
+        margin-top: 8px;
+        font-size: .85rem;
+    }
+
+    .cal-ev {
+        display: flex;
+        gap: 8px;
+        align-items: flex-start;
+        border: 2px solid var(--bs-primary);
+        border-radius: 8px;
+        padding: 6px 8px;
+        margin-top: 6px;
+    }
+
+        .cal-ev img {
+            width: 38px;
+            height: 38px;
+            object-fit: cover;
+            border-radius: 6px;
+            flex: none;
+        }
+
+        .cal-ev .ev-main {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .cal-ev .ev-time {
+            font-weight: 700;
+            font-size: .78rem;
+        }
+
+        .cal-ev .ev-title {
+            font-weight: 700;
+            word-break: break-word;
+        }
+
+        .cal-ev .ev-text {
+            font-size: .78rem;
+            opacity: .85;
+            word-break: break-word;
+        }
+
+        .cal-ev .ev-btns {
+            display: flex;
+            gap: 4px;
+        }
+
+    .ev-mini {
+        border: 0;
+        background: transparent;
+        padding: 0 3px;
+        font-size: .95rem;
+        cursor: pointer;
+    }
+
+    .cal-add-event {
+        width: 100%;
+        margin-top: 6px;
+        border: 2px dashed var(--bs-primary);
+        background: transparent;
+        color: var(--bs-primary);
+        border-radius: 8px;
+        font-weight: 700;
+        padding: 4px;
+        cursor: pointer;
+    }
+
+    .rem-up-item {
+        display: block;
+        border: 2px solid var(--bs-primary);
+        border-radius: 8px;
+        padding: 6px 8px;
+        margin-bottom: 6px;
+        text-decoration: none;
+        color: inherit;
+    }
+
+        .rem-up-item:hover {
+            background: rgba(var(--bs-primary-rgb), .1);
+        }
+
+        .rem-up-item b {
+            display: block;
+            word-break: break-word;
+        }
+
+        .rem-up-item small {
+            display: block;
+            opacity: .8;
+        }
+
+    .rem-up-count {
+        font-weight: 700;
+        font-size: .8rem;
+    }
+
+        .rem-up-count.now {
+            color: #dc2626;
+        }
+
+        .rem-up-count.soon {
+            color: #ea580c;
+        }
+
+        .rem-up-count.future {
+            color: #2563eb;
+        }
+
+    .group-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin: 0 0 14px;
+    }
+
+    .group-chip {
+        padding: 6px 16px;
+        border: 3px solid rgba(var(--bs-primary-rgb), .55);
+        border-radius: 999px;
+        background: var(--bs-body-bg);
+        color: var(--bs-body-color);
+        font-size: 14px;
+        font-weight: 800;
+        line-height: 1.3;
+        overflow-wrap: anywhere;
+        text-align: left;
+    }
+
+        .group-chip:hover {
+            border-color: var(--bs-primary);
+        }
+
+        .group-chip.active {
+            border-color: var(--bs-primary);
+            background: var(--bs-primary);
+            color: #fff;
+        }
+</style>
+
+<div class="container home-page">
+
+    <div class="home-grid">
+
+        <!-- LEFT: TODAY CLOCK + HOME NAVIGATION -->
+        <div class="left-stack">
+
+            <aside class="home-panel">
+                <div class="panel-head info">
+                    <span>◷</span>
+                    <span>Today</span>
+                </div>
+                <div class="panel-body">
+                    <div class="clock-time" id="homeClock">--:--:--</div>
+                    <div class="clock-date" id="homeDate"></div>
+                </div>
+            </aside>
+
+            <aside class="home-panel">
+                <div class="panel-head">
+                    <span>☰</span>
+                    <span>Navigation</span>
+                </div>
+
+                <div class="panel-body nav-scroll">
+                    <a href="@(Url.Content("~/"))"
+                       class="side-option @(showStatistics ? "active" : "")">
+                        <span class="side-icon">▥</span>
+                        <span class="side-label">
+                            <strong>Statistics</strong>
+                            <small>System overview</small>
+                        </span>
+                        <span class="side-arrow">›</span>
+                    </a>
+
+                    @foreach (var item in leftCategories)
+                    {
+                        <a href="@(Url.Content("~/") + "?category=" + item.Key)"
+                           class="side-option @(!showStatistics && selectedCategoryKey == item.Key ? "active" : "")">
+
+                            <span class="side-icon">⌂</span>
+
+                            <span class="side-label">
+                                <strong>@item.Name</strong>
+                                <small>@item.Count item(s)</small>
+                            </span>
+
+                            <span class="side-arrow">›</span>
+                        </a>
+                    }
+                </div>
+            </aside>
+
+        </div>
+
+        <!-- MIDDLE: SELECTED CONTENT -->
+        <main class="home-panel middle-panel">
+            <div class="panel-head">
+                <span>@(showStatistics ? "▥" : "✦")</span>
+                <span>@(showStatistics ? "Statistics" : (string.IsNullOrWhiteSpace(selectedName) ? "Content" : selectedName))</span>
+            </div>
+
+            <div class="panel-body">
+
+                @if (showStatistics)
+                {
+                    <div class="stats-head">
+                        <div class="category-heading">Home overview &amp; content statistics</div>
+
+                        <button type="button"
+                                class="icon-btn icon-pdf"
+                                data-home-pdf="stats"
+                                title="Download PDF"
+                                aria-label="Download Statistics PDF">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6M10 9h2" /></svg>
+                        </button>
+                    </div>
+
+                    <div id="statsView">
+
+                        <div class="stat-cards">
+                            <div class="stat-card" style="background:#2563eb">
+                                <strong>@stats.TotalSections</strong>
+                                <span>Navigation points</span>
+                            </div>
+                            <div class="stat-card" style="background:#16a34a">
+                                <strong>@stats.TotalPublished</strong>
+                                <span>Published items</span>
+                            </div>
+                            @if (isAdmin)
+                            {
+                                <div class="stat-card" style="background:#7c3aed">
+                                    <strong>@stats.TotalDraft</strong>
+                                    <span>Draft items</span>
+                                </div>
+                            }
+                            <div class="stat-card" style="background:#0d9488">
+                                <strong>@stats.EmptySections</strong>
+                                <span>Empty points</span>
+                            </div>
+                        </div>
+
+                        <div class="stat-grid">
+                            <div class="stat-box">
+                                <h6>Publish status</h6>
+                                <div class="donut-wrap">
+                                    <div class="donut" style="background:@Donut(new[] { stats.TotalPublished, shownDraft }, new[] { "#16a34a", "#f59e0b" })"></div>
+                                    <div class="legend">
+                                        <div><i style="background:#16a34a"></i>Published<b>@Pct(stats.TotalPublished, stats.TotalPublished + shownDraft)%</b></div>
+                                        @if (isAdmin)
+                                        {
+                                            <div><i style="background:#f59e0b"></i>Draft<b>@Pct(shownDraft, stats.TotalPublished + shownDraft)%</b></div>
+                                        }
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="stat-box">
+                                <h6>Content by navigation point</h6>
+                                <div class="donut-wrap">
+                                    <div class="donut" style="background:@Donut(stats.Sections.Select(x => isAdmin ? x.Total : x.Published).ToList(), stats.Sections.Select((x, i) => palette[i % palette.Length]).ToList())"></div>
+                                    <div class="legend">
+                                        @for (int i = 0; i < stats.Sections.Count; i++)
+                                        {
+                                            var s = stats.Sections[i];
+                                            <div><i style="background:@palette[i % palette.Length]"></i>@s.Name<b>@Pct(isAdmin ? s.Total : s.Published, shownTotal)%</b></div>
+                                        }
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="stat-grid">
+                            @{
+                                var totals = stats.Sections.Select(x => isAdmin ? x.Total : x.Published).ToList();
+                                int maxTotal = Math.Max(1, totals.DefaultIfEmpty(0).Max());
+                                var published = stats.Sections.Select(x => x.Published).ToList();
+                                int maxPub = Math.Max(1, published.DefaultIfEmpty(0).Max());
+                                var drafts = stats.Sections.Select(x => x.Draft).ToList();
+                                int maxDraft = Math.Max(1, drafts.DefaultIfEmpty(0).Max());
+                            }
+
+                            <div class="stat-box">
+                                <h6>Total items</h6>
+                                <div class="bars">
+                                    @for (int i = 0; i < totals.Count; i++)
+                                    {
+                                        <div class="bar-col">
+                                            <span class="bar-val">@totals[i]</span>
+                                            <div class="bar-fill" style="height:@(totals[i] * 100 / maxTotal)%;background:@palette[i % palette.Length]"></div>
+                                        </div>
+                                    }
+                                </div>
+                                <div class="bar-names">
+                                    @foreach (var s in stats.Sections)
+                                    {
+                                        <span title="@s.Name">@s.Name</span>
+                                    }
+                                </div>
+                            </div>
+
+                            <div class="stat-box">
+                                <h6>Published items</h6>
+                                <div class="bars">
+                                    @for (int i = 0; i < published.Count; i++)
+                                    {
+                                        <div class="bar-col">
+                                            <span class="bar-val">@published[i]</span>
+                                            <div class="bar-fill" style="height:@(published[i] * 100 / maxPub)%;background:#16a34a"></div>
+                                        </div>
+                                    }
+                                </div>
+                                <div class="bar-names">
+                                    @foreach (var s in stats.Sections)
+                                    {
+                                        <span title="@s.Name">@s.Name</span>
+                                    }
+                                </div>
+                            </div>
+
+                            @if (isAdmin)
+                            {
+                                <div class="stat-box">
+                                    <h6>Draft items</h6>
+                                    <div class="bars">
+                                        @for (int i = 0; i < drafts.Count; i++)
+                                        {
+                                            <div class="bar-col">
+                                                <span class="bar-val">@drafts[i]</span>
+                                                <div class="bar-fill" style="height:@(drafts[i] * 100 / maxDraft)%;background:#f59e0b"></div>
+                                            </div>
+                                        }
+                                    </div>
+                                    <div class="bar-names">
+                                        @foreach (var s in stats.Sections)
+                                        {
+                                            <span title="@s.Name">@s.Name</span>
+                                        }
+                                    </div>
+                                </div>
+                            }
+                            else
+                            {
+                                <div class="stat-box">
+                                    <h6>Last updated</h6>
+                                    <div class="updated-list">
+                                        @foreach (var s in stats.Sections)
+                                        {
+                                            <div>@s.Name<span>@(s.LastUpdated.HasValue ? s.LastUpdated.Value.ToString("dd MMM yyyy") : "No content")</span></div>
+                                        }
+                                    </div>
+                                </div>
+                            }
+                        </div>
+
+                        <h6 class="stat-section">Reminders</h6>
+
+                        <div class="stat-cards">
+                            <div class="stat-card" style="background:#2563eb">
+                                <strong>@reminders.Count</strong>
+                                <span>Total reminders</span>
+                            </div>
+                            <div class="stat-card" style="background:#ea580c">
+                                <strong>@remUpcoming</strong>
+                                <span>Upcoming</span>
+                            </div>
+                            <div class="stat-card" style="background:#dc2626">
+                                <strong>@remPresent</strong>
+                                <span>Present (today)</span>
+                            </div>
+                            <div class="stat-card" style="background:#6b7280">
+                                <strong>@remPast</strong>
+                                <span>Past</span>
+                            </div>
+                            @if (isAdmin)
+                            {
+                                <div class="stat-card" style="background:#db2777">
+                                    <strong>@userTotal</strong>
+                                    <span>Registered users</span>
+                                </div>
+                            }
+                        </div>
+
+                        <div class="stat-grid">
+                            <div class="stat-box">
+                                <h6>Reminder status</h6>
+                                <div class="donut-wrap">
+                                    <div class="donut" style="background:@Donut(new[] { remUpcoming, remPresent, remPast }, new[] { "#ea580c", "#dc2626", "#6b7280" })"></div>
+                                    <div class="legend">
+                                        <div><i style="background:#ea580c"></i>Upcoming<b>@Pct(remUpcoming, reminders.Count)%</b></div>
+                                        <div><i style="background:#dc2626"></i>Present<b>@Pct(remPresent, reminders.Count)%</b></div>
+                                        <div><i style="background:#6b7280"></i>Past<b>@Pct(remPast, reminders.Count)%</b></div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            @if (isAdmin)
+                            {
+                                var roleNames = new[] { "Admin", "Teacher", "Student" };
+                                var roleColors = new[] { "#7c3aed", "#0d9488", "#2563eb" };
+                                var roleValues = new List<int>();
+                                foreach (var roleName in roleNames)
+                                {
+                                    roleValues.Add(userRoleCounts.ContainsKey(roleName) ? userRoleCounts[roleName] : 0);
+                                }
+
+                                <div class="stat-box">
+                                    <h6>Users by role</h6>
+                                    <div class="donut-wrap">
+                                        <div class="donut" style="background:@Donut(roleValues, roleColors)"></div>
+                                        <div class="legend">
+                                            @for (int i = 0; i < roleNames.Length; i++)
+                                            {
+                                                <div><i style="background:@roleColors[i]"></i>@roleNames[i]<b>@roleValues[i]</b></div>
+                                            }
+                                        </div>
+                                    </div>
+                                </div>
+                            }
+                        </div>
+
+                        <div class="stat-grid">
+                            <div class="stat-box">
+                                <h6>Reminders by category</h6>
+                                @if (remByCategory.Any())
+                                {
+                                    int maxCat = Math.Max(1, remByCategory.Max(x => x.Count));
+                                    <div class="bars">
+                                        @for (int i = 0; i < remByCategory.Count; i++)
+                                        {
+                                            <div class="bar-col">
+                                                <span class="bar-val">@remByCategory[i].Count</span>
+                                                <div class="bar-fill" style="height:@(remByCategory[i].Count * 100 / maxCat)%;background:@palette[i % palette.Length]"></div>
+                                            </div>
+                                        }
+                                    </div>
+                                    <div class="bar-names">
+                                        @foreach (var cItem in remByCategory)
+                                        {
+                                            <span title="@cItem.Name">@cItem.Name</span>
+                                        }
+                                    </div>
+                                }
+                                else
+                                {
+                                    <div class="text-muted small">No reminders yet.</div>
+                                }
+                            </div>
+
+                            <div class="stat-box">
+                                <h6>Next reminders</h6>
+                                @if (remNext.Any())
+                                {
+                                    <div class="updated-list">
+                                        @foreach (var nx in remNext)
+                                        {
+                                            <div>@nx.Title<span>@nx.EventAt.ToLocalTime().ToString("dd MMM yyyy, hh:mm tt")</span></div>
+                                        }
+                                    </div>
+                                }
+                                else
+                                {
+                                    <div class="text-muted small">No upcoming reminders.</div>
+                                }
+                            </div>
+                        </div>
+
+                        <div class="stat-note">Statistics is system-generated from Home content, reminders and users and cannot be edited.</div>
+                    </div>
+                }
+                else if (isReminder)
+                {
+                    <div class="middle-toolbar">
+                        <input type="search"
+                               id="homeSearch"
+                               class="home-search"
+                               placeholder="Search in Reminder"
+                               aria-label="Search reminders"
+                               autocomplete="off" />
+
+                        <div class="toolbar-actions">
+                            <button type="button"
+                                    class="icon-btn icon-pdf"
+                                    data-home-pdf="list"
+                                    title="Download PDF of the shown reminders"
+                                    aria-label="Download PDF of the shown reminders">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6M10 9h2" /></svg>
+                            </button>
+
+                            @if (isAdmin)
+                            {
+                                <button type="button"
+                                        class="icon-btn icon-add"
+                                        data-rem-action="add"
+                                        title="Add reminder"
+                                        aria-label="Add reminder">
+                                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+                                </button>
+
+                                <button type="button"
+                                        class="icon-btn icon-folder"
+                                        data-rem-action="add-category"
+                                        title="Add category"
+                                        aria-label="Add category">
+                                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7zM12 11v6M9 14h6" /></svg>
+                                </button>
+
+                                <button type="button"
+                                        class="icon-btn icon-select"
+                                        data-select-toggle
+                                        title="Select boxes to delete"
+                                        aria-label="Select boxes to delete">
+                                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6l2 2 3-3M4 14l2 2 3-3M12 7h8M12 15h8" /></svg>
+                                </button>
+                            }
+                        </div>
+                    </div>
+
+                    @if (isAdmin)
+                    {
+                        <div class="bulk-bar d-none" id="bulkBar" data-delete-url="@Url.Action("DeleteMany", "Reminder")">
+                            <button type="button" class="rem-chip" id="bulkAll">Select all</button>
+                            <span class="bulk-count" id="bulkCount">0 selected</span>
+                            <button type="button" class="btn btn-danger btn-sm" id="bulkDelete">Delete selected</button>
+                            <button type="button" class="rem-chip" id="bulkCancel">Cancel</button>
+                        </div>
+                    }
+
+                    <div class="rem-status" id="remStatus">
+                        <button type="button" class="rem-chip active" data-status="">All time</button>
+                        <button type="button" class="rem-chip" data-status="past">Past</button>
+                        <button type="button" class="rem-chip" data-status="present">Present</button>
+                        <button type="button" class="rem-chip" data-status="upcoming">Upcoming</button>
+                        <span class="rem-find">
+                            <label for="remFind">Find event</label>
+                            <input type="date" id="remFind" aria-label="Find event by date" />
+                            <button type="button" id="remFindClear" class="rem-chip" title="Show all dates">Clear</button>
+                        </span>
+                        @if (reminders.Count > 1)
+                        {
+                            <span class="rem-sort">
+                                <label for="sortSelect">Sort</label>
+                                <select id="sortSelect" class="form-select form-select-sm">
+                                    <option value="default">Default</option>
+                                    <option value="soon">Soonest first</option>
+                                    <option value="late">Latest first</option>
+                                    <option value="az">Title A-Z</option>
+                                    <option value="newest">Newest added</option>
+                                </select>
+                            </span>
+                        }
+                    </div>
+
+                    @if (reminderCats.Any())
+                    {
+                        <div class="group-chips" id="groupChips">
+                            <button type="button" class="group-chip active" data-group="">All categories</button>
+
+                            @foreach (var g in reminderCats)
+                            {
+                                <button type="button" class="group-chip" data-group="@g.ToLowerInvariant()">@g</button>
+                            }
+                        </div>
+
+                        @if (isAdmin)
+                        {
+                            <div class="d-none mb-2" id="catTools">
+                                <button type="button" class="rem-chip" id="catEditBtn">&#9998; Rename / delete this category</button>
+                            </div>
+                        }
+                    }
+
+                    @if (reminders.Any())
+                    {
+                        <div class="content-cards" id="contentCards">
+                            @for (int i = 0; i < reminders.Count; i++)
+                            {
+                                var r = reminders[i];
+                                var initial = string.IsNullOrWhiteSpace(r.Title) ? "?" : r.Title.Trim().Substring(0, 1).ToUpperInvariant();
+                                var vi = VideoInfo(r.VideoUrl);
+
+                                <article class="content-card rem-card"
+                                         data-id="@r.Id"
+                                         data-group="@((r.Category ?? "").Trim().ToLowerInvariant())">
+                                    <div class="cc-media" style="background:@palette[i % palette.Length]">
+                                        <span class="cc-initial">@initial</span>
+
+                                        @if (!string.IsNullOrWhiteSpace(r.ImageUrl))
+                                        {
+                                            <img src="@NormalizeLink(r.ImageUrl)" alt="@r.Title" loading="lazy" />
+                                        }
+
+                                        @if (vi.Kind != "")
+                                        {
+                                            <button type="button" class="cc-play pdf-hide" data-video-kind="@vi.Kind" data-video-src="@vi.Src" title="Play video" aria-label="Play video">&#9654;</button>
+                                        }
+                                    </div>
+
+                                    <div class="cc-body">
+                                        <div class="cc-cat">@(string.IsNullOrWhiteSpace(r.Category) ? "Event" : r.Category)</div>
+                                        <h3 class="cc-title">@r.Title</h3>
+                                        <div class="rem-when"></div>
+                                        <div class="rem-count-wrap"><span class="rem-count"></span></div>
+                                        <p class="cc-desc">@r.Details</p>
+
+                                        @if (vi.Kind != "")
+                                        {
+                                            <div class="cc-video" data-video-url="@vi.Src"></div>
+                                        }
+
+                                        <div class="cc-actions">
+                                            <button type="button"
+                                                    class="icon-btn icon-view sm"
+                                                    data-card-view
+                                                    title="View"
+                                                    aria-label="View details">
+                                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 15a3 3 0 100-6 3 3 0 000 6z" /></svg>
+                                            </button>
+
+                                            <button type="button"
+                                                    class="icon-btn icon-pdf sm"
+                                                    data-home-pdf="card"
+                                                    title="Download PDF"
+                                                    aria-label="Download PDF of @r.Title">
+                                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6M10 9h2" /></svg>
+                                            </button>
+
+                                            @if (isAdmin)
+                                            {
+                                                <button type="button"
+                                                        class="icon-btn icon-edit sm"
+                                                        data-rem-action="edit"
+                                                        data-id="@r.Id"
+                                                        title="Edit"
+                                                        aria-label="Edit @r.Title">
+                                                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9a2.8 2.8 0 00-4-4L4 16v4zM14 6l4 4" /></svg>
+                                                </button>
+
+                                                <button type="button"
+                                                        class="icon-btn icon-delete sm"
+                                                        data-rem-action="delete"
+                                                        data-id="@r.Id"
+                                                        title="Delete"
+                                                        aria-label="Delete @r.Title">
+                                                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" /></svg>
+                                                </button>
+                                            }
+                                        </div>
+                                    </div>
+                                </article>
+                            }
+                        </div>
+
+                        <div class="search-empty d-none" id="searchEmpty">No matching reminders.</div>
+                    }
+                    else
+                    {
+                        <div class="empty-content">
+                            <div class="empty-icon">✦</div>
+                            <h3>Reminder</h3>
+                            <p>No reminders have been added yet.</p>
+                        </div>
+                    }
+                }
+                else
+                {
+                    <div class="middle-toolbar">
+                        <input type="search"
+                               id="homeSearch"
+                               class="home-search"
+                               placeholder="Search in @selectedName"
+                               aria-label="Search content"
+                               autocomplete="off" />
+
+                        @if (isAdmin || useCards)
+                        {
+                            <div class="toolbar-actions">
+                                @if (useCards)
+                                {
+                                    <button type="button"
+                                            class="icon-btn icon-pdf"
+                                            data-home-pdf="list"
+                                            title="Download PDF of the shown category"
+                                            aria-label="Download PDF of the shown category">
+                                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6M10 9h2" /></svg>
+                                    </button>
+                                }
+
+                                @if (isAdmin && !historyFull)
+                                {
+                                    <button type="button"
+                                            class="icon-btn icon-add"
+                                            data-home-action="add"
+                                            data-category="@selectedName"
+                                            title="Add content"
+                                            aria-label="Add content">
+                                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+                                    </button>
+                                }
+
+                                @if (isAdmin && useCards)
+                                {
+                                    <button type="button"
+                                            class="icon-btn icon-folder"
+                                            data-home-action="add-group"
+                                            data-category="@selectedName"
+                                            title="Add category"
+                                            aria-label="Add category">
+                                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7zM12 11v6M9 14h6" /></svg>
+                                    </button>
+
+                                    <button type="button"
+                                            class="icon-btn icon-select"
+                                            data-select-toggle
+                                            title="Select boxes to delete"
+                                            aria-label="Select boxes to delete">
+                                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6l2 2 3-3M4 14l2 2 3-3M12 7h8M12 15h8" /></svg>
+                                    </button>
+                                }
+
+                                @if (isAdmin && !useCards && selectedContent != null)
+                                {
+                                    <button type="button"
+                                            class="icon-btn icon-edit"
+                                            data-home-action="edit"
+                                            data-id="@selectedContent.Id"
+                                            data-category="@selectedContent.Category"
+                                            data-title="@selectedContent.Title"
+                                            data-content="@selectedContent.Content"
+                                            data-image="@selectedContent.ImageUrl"
+                                            data-order="@selectedContent.DisplayOrder"
+                                            data-group="@selectedContent.ButtonText"
+                                            data-fields="@System.Text.Json.JsonSerializer.Serialize((ffValues.TryGetValue(selectedContent.Id, out var sv) ? sv : new Dictionary<int, string>()).ToDictionary(k => k.Key.ToString(), k => k.Value))"
+                                            data-published="@(selectedContent.IsPublished ? "true" : "false")"
+                                            title="Edit selected"
+                                            aria-label="Edit selected">
+                                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9a2.8 2.8 0 00-4-4L4 16v4zM14 6l4 4" /></svg>
+                                    </button>
+
+                                    <button type="button"
+                                            class="icon-btn icon-delete"
+                                            data-home-action="delete"
+                                            data-id="@selectedContent.Id"
+                                            data-title="@selectedContent.Title"
+                                            title="Delete selected"
+                                            aria-label="Delete selected">
+                                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" /></svg>
+                                    </button>
+                                }
+                            </div>
+                        }
+                    </div>
+
+                    @if (isAdmin)
+                    {
+                        <div class="bulk-bar d-none" id="bulkBar" data-delete-url="@Url.Action("DeleteMany", "AdminHomeContent")">
+                            <button type="button" class="rem-chip" id="bulkAll">Select all</button>
+                            <span class="bulk-count" id="bulkCount">0 selected</span>
+                            <button type="button" class="btn btn-danger btn-sm" id="bulkDelete">Delete selected</button>
+                            <button type="button" class="rem-chip" id="bulkCancel">Cancel</button>
+                        </div>
+                    }
+
+                    @if (useCards)
+                    {
+                        var groups = selectedCategoryContents
+                            .Where(x => !string.IsNullOrWhiteSpace(x.ButtonText))
+                            .Select(x => x.ButtonText!.Trim())
+                            .Concat(ViewBag.GroupNames as List<string> ?? new List<string>())
+                            .Distinct(StringComparer.OrdinalIgnoreCase)
+                            .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
+                            .ToList();
+
+                        @if (groups.Any())
+                        {
+                            <div class="group-chips" id="groupChips">
+                                <button type="button" class="group-chip active" data-group="">All categories</button>
+
+                                @foreach (var g in groups)
+                                {
+                                    <button type="button" class="group-chip" data-group="@g.ToLowerInvariant()">@g</button>
+                                }
+                            </div>
+                        }
+                    }
+
+                    @if (useCards && selectedCategoryContents.Count > 1)
+                    {
+                        <div class="sort-row">
+                            <label for="sortSelect">Sort</label>
+                            <select id="sortSelect" class="form-select form-select-sm">
+                                <option value="default">Default</option>
+                                <option value="newest">Newest first</option>
+                                <option value="oldest">Oldest first</option>
+                                <option value="az">Title A-Z</option>
+                                <option value="za">Title Z-A</option>
+                            </select>
+                        </div>
+                    }
+
+                    @if (useCards)
+                    {
+                        @if (selectedCategoryContents.Any())
+                        {
+                            <div class="content-cards" id="contentCards">
+                                @for (int i = 0; i < selectedCategoryContents.Count; i++)
+                                {
+                                    var item = selectedCategoryContents[i];
+                                    var initial = string.IsNullOrWhiteSpace(item.Title) ? "?" : item.Title.Trim().Substring(0, 1).ToUpperInvariant();
+                                    var vi = VideoInfo(item.VideoUrl);
+                                    var fVals = ffValues.TryGetValue(item.Id, out var fvTmp) ? fvTmp : new Dictionary<int, string>();
+                                    var fCustom = customFields.Where(x => fVals.ContainsKey(x.Id)).Select(x => new { x.Label, Value = fVals[x.Id] }).ToList();
+                                    string fJson = System.Text.Json.JsonSerializer.Serialize(fVals.ToDictionary(k => k.Key.ToString(), k => k.Value));
+
+                                    <article class="content-card" data-id="@item.Id" data-group="@((item.ButtonText ?? "").Trim().ToLowerInvariant())">
+                                        <div class="cc-media" style="background:@palette[i % palette.Length]">
+                                            <span class="cc-initial">@initial</span>
+
+                                            @if (!string.IsNullOrWhiteSpace(item.ImageUrl))
+                                            {
+                                                <img src="@NormalizeLink(item.ImageUrl)" alt="@item.Title" loading="lazy" />
+                                            }
+
+                                            @if (vi.Kind != "")
+                                            {
+                                                <button type="button" class="cc-play pdf-hide" data-video-kind="@vi.Kind" data-video-src="@vi.Src" title="Play video" aria-label="Play video">&#9654;</button>
+                                            }
+
+                                            @if (isAdmin && !item.IsPublished)
+                                            {
+                                                <span class="cc-draft">Draft</span>
+                                            }
+                                        </div>
+
+                                        <div class="cc-body">
+                                            <div class="cc-cat">@(string.IsNullOrWhiteSpace(item.ButtonText) ? item.Category : item.ButtonText)</div>
+                                            <h3 class="cc-title">@item.Title</h3>
+                                            <div class="cc-date">@item.CreatedAt.ToLocalTime().ToString("dd MMM yyyy")</div>
+                                            @if (fCustom.Count > 0)
+                                            {
+                                                <div class="cc-info">
+                                                    @foreach (var ci in fCustom)
+                                                    {
+                                                        <div><i>@ci.Label</i> @ci.Value</div>
+                                                    }
+                                                </div>
+                                            }
+
+                                            @if (!Hide("content"))
+                                            {
+                                                <p class="cc-desc">@item.Content</p>
+                                            }
+
+                                            @if (vi.Kind != "")
+                                            {
+                                                <div class="cc-video" data-video-url="@vi.Src"></div>
+                                            }
+
+                                            <div class="cc-actions">
+                                                <button type="button"
+                                                        class="icon-btn icon-view sm"
+                                                        data-card-view
+                                                        title="View"
+                                                        aria-label="View details">
+                                                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 15a3 3 0 100-6 3 3 0 000 6z" /></svg>
+                                                </button>
+
+                                                <button type="button"
+                                                        class="icon-btn icon-pdf sm"
+                                                        data-home-pdf="card"
+                                                        title="Download PDF"
+                                                        aria-label="Download PDF of @item.Title">
+                                                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6M10 9h2" /></svg>
+                                                </button>
+
+                                                @if (isAdmin)
+                                                {
+                                                    <button type="button"
+                                                            class="icon-btn icon-edit sm"
+                                                            data-home-action="edit"
+                                                            data-id="@item.Id"
+                                                            data-category="@item.Category"
+                                                            data-title="@item.Title"
+                                                            data-content="@item.Content"
+                                                            data-image="@item.ImageUrl"
+                                                            data-video="@item.VideoUrl"
+                                                            data-order="@item.DisplayOrder"
+                                                            data-group="@item.ButtonText"
+                                                            data-fields="@fJson"
+                                                            data-published="@(item.IsPublished ? "true" : "false")"
+                                                            title="Edit"
+                                                            aria-label="Edit @item.Title">
+                                                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9a2.8 2.8 0 00-4-4L4 16v4zM14 6l4 4" /></svg>
+                                                    </button>
+
+                                                    <button type="button"
+                                                            class="icon-btn icon-delete sm"
+                                                            data-home-action="delete"
+                                                            data-id="@item.Id"
+                                                            data-title="@item.Title"
+                                                            title="Delete"
+                                                            aria-label="Delete @item.Title">
+                                                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" /></svg>
+                                                    </button>
+                                                }
+                                            </div>
+                                        </div>
+                                    </article>
+                                }
+                            </div>
+
+                            <div class="search-empty d-none" id="searchEmpty">No matching content.</div>
+                        }
+                        else
+                        {
+                            <div class="empty-content">
+                                <div class="empty-icon">✦</div>
+                                <h3>@(string.IsNullOrWhiteSpace(selectedName) ? "Nothing here yet" : selectedName)</h3>
+                                <p>No content has been added to this section yet.</p>
+                            </div>
+                        }
+                    }
+                    else
+                    {
+                        @if (selectedCategoryContents.Any())
+                        {
+                            <div class="title-cards" id="titleCards">
+                                @for (int i = 0; i < selectedCategoryContents.Count; i++)
+                                {
+                                    var item = selectedCategoryContents[i];
+
+                                    <a asp-controller="Home"
+                                       asp-action="Index"
+                                       asp-route-id="@item.Id"
+                                       asp-route-category="@selectedCategoryKey"
+                                       class="title-card @(selectedContent?.Id == item.Id ? "active" : "")"
+                                       style="background:@palette[i % palette.Length]">
+                                        <strong>@item.Title</strong>
+                                        @if (isAdmin && !item.IsPublished)
+                                        {
+                                            <span>Draft</span>
+                                        }
+                                    </a>
+                                }
+                            </div>
+
+                            <div class="search-empty d-none" id="searchEmpty">No matching content.</div>
+                        }
+
+                        @if (selectedContent != null)
+                        {
+                            @if (isAdmin && !selectedContent.IsPublished)
+                            {
+                                <span class="draft-label">DRAFT CONTENT</span>
+                            }
+
+                            @if (!string.IsNullOrWhiteSpace(selectedContent.ImageUrl))
+                            {
+                                <img src="@NormalizeLink(selectedContent.ImageUrl)"
+                                     alt="@selectedContent.Title"
+                                     class="content-image" />
+                            }
+
+                            @if (!string.IsNullOrWhiteSpace(selectedContent.Category))
+                            {
+                                <span class="content-badge">@selectedContent.Category</span>
+                            }
+
+                            <h2 class="content-title">@selectedContent.Title</h2>
+
+                            @if (!Hide("content"))
+                            {
+                                <div class="content-body">@selectedContent.Content</div>
+                            }
+
+                            @if (ffValues.TryGetValue(selectedContent.Id, out var selVals))
+                            {
+                                foreach (var cf in customFields.Where(x => selVals.ContainsKey(x.Id)))
+                                {
+                                    <div class="content-body"><strong>@cf.Label:</strong> @selVals[cf.Id]</div>
+                                }
+                            }
+
+                            @if (!string.IsNullOrWhiteSpace(selectedContent.ButtonText)
+                                && !string.IsNullOrWhiteSpace(selectedContent.ButtonUrl))
+                            {
+                                <a href="@selectedContent.ButtonUrl" class="content-button">
+                                    @selectedContent.ButtonText
+                                    <span>→</span>
+                                </a>
+                            }
+                        }
+                        else
+                        {
+                            <div class="empty-content">
+                                <div class="empty-icon">✦</div>
+                                <h3>@(string.IsNullOrWhiteSpace(selectedName) ? "Nothing here yet" : selectedName)</h3>
+                                <p>No content has been added to this section yet.</p>
+                            </div>
+                        }
+                    }
+                }
+
+            </div>
+        </main>
+
+        <!-- RIGHT: CALENDAR, TODAY, SUMMARY (Home only) -->
+        <div class="right-stack">
+
+            <aside class="home-panel">
+                <div class="panel-head info">
+                    <span>▦</span>
+                    <span>Calendar</span>
+                </div>
+                <div class="panel-body">
+                    <div class="cal-head">
+                        <button type="button" class="cal-nav" id="calPrev" aria-label="Previous month">‹</button>
+                        <select id="calMonth" class="form-select form-select-sm cal-month" aria-label="Month"></select>
+                        <button type="button" class="cal-nav" id="calNext" aria-label="Next month">›</button>
+                    </div>
+                    <div class="cal-year-row">
+                        <label for="calYear">Year</label>
+                        <input type="number" id="calYear" class="form-control form-control-sm" min="1900" max="2100" />
+                    </div>
+
+                    <div class="cal-grid" id="calGrid"></div>
+
+                    <div class="cal-goto">
+                        <input type="date" id="calDate" class="form-control form-control-sm" aria-label="Go to date" />
+                        <button type="button" class="cal-today" id="calToday">Today</button>
+                    </div>
+                    <div class="cal-selected" id="calSelected"></div>
+                </div>
+            </aside>
+
+            <aside class="home-panel">
+                <div class="panel-head info">
+                    <span>▤</span>
+                    <span>Home summary</span>
+                </div>
+                <div class="panel-body">
+                    <div class="mini-row"><span>Navigation points</span><b>@stats.TotalSections</b></div>
+                    <div class="mini-row"><span>Published items</span><b>@stats.TotalPublished</b></div>
+                    @if (isAdmin)
+                    {
+                        <div class="mini-row"><span>Draft items</span><b>@stats.TotalDraft</b></div>
+                    }
+                    <div class="mini-row"><span>Last update</span><b>@(stats.LatestUpdate.HasValue ? stats.LatestUpdate.Value.ToString("dd MMM yyyy") : "-")</b></div>
+                </div>
+            </aside>
+
+        </div>
+
+    </div>
+</div>
+
+@if (isAdmin)
+{
+    <div class="modal fade"
+         id="contentModal"
+         tabindex="-1"
+         aria-hidden="true"
+         data-create-url="@Url.Action("Create", "AdminHomeContent")"
+         data-edit-url="@Url.Action("Edit", "AdminHomeContent")"
+         data-delete-url="@Url.Action("Delete", "AdminHomeContent")"
+         data-return-url="@categoryUrl">
+        <div class="modal-dialog modal-lg modal-dialog-centered">
+            <div class="modal-content">
+                <form id="contentForm" novalidate>
+                    @Html.AntiForgeryToken()
+                    <input type="hidden" id="cfId" name="Id" value="0" />
+                    <input type="hidden" name="returnUrl" value="@categoryUrl" />
+
+                    <div class="modal-header">
+                        <h5 class="modal-title" id="contentModalTitle">Add content</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+
+                    <div class="modal-body">
+                        <div id="cfError" class="alert alert-danger d-none" role="alert"></div>
+
+                        <div class="mb-3">
+                            <label class="form-label" for="cfCategory">Category</label>
+                            <input id="cfCategory" name="Category" class="form-control" readonly />
+                        </div>
+
+                        <div class="mb-3" id="cfGroupWrap">
+                            <label class="form-label" for="cfGroup" id="cfGroupLabel">Category (optional group inside this page)</label>
+                            <select id="cfGroupSelect" class="form-select">
+                                <option value="">No category</option>
+                            </select>
+                            <input id="cfGroup" name="ButtonText" class="form-control d-none" maxlength="100" placeholder="e.g. Government" autocomplete="off" />
+                        </div>
+
+                        <div class="mb-3 ff-field" data-ff-key="title">
+                            <label class="form-label ff-label-row" for="cfTitle"><span class="ff-label-text">@L("title")</span> <button type="button" class="crs-cat-btn" data-ff="edit" data-id="@(ff.First(x => x.Key == "title").Id)" data-key="title" data-label="@L("title")" data-kind="text" title="Rename this field" aria-label="Rename this field">&#9998;</button></label>
+                            <input id="cfTitle" name="Title" class="form-control" maxlength="150" />
+                        </div>
+
+
+                        <div class="mb-3 ff-field @(Hide("content") ? "ff-hidden" : "")" data-ff-key="content">
+                            <label class="form-label ff-label-row" for="cfContent"><span class="ff-label-text">@L("content")</span> <button type="button" class="crs-cat-btn" data-ff="edit" data-id="@(ff.First(x => x.Key == "content").Id)" data-key="content" data-label="@L("content")" data-kind="text" title="Rename this field" aria-label="Rename this field">&#9998;</button> <button type="button" class="crs-cat-btn crs-cat-del" data-ff="delete" data-id="@(ff.First(x => x.Key == "content").Id)" data-key="content" data-label="@L("content")" title="Delete this field" aria-label="Delete this field">&#10005;</button></label>
+                            <textarea id="cfContent" name="Content" class="form-control" rows="6"></textarea>
+                        </div>
+
+
+                        <div class="mb-3 ff-field @(Hide("image") ? "ff-hidden" : "")" data-ff-key="image">
+                            <label class="form-label ff-label-row" for="cfImage"><span class="ff-label-text">@L("image")</span> (optional) <button type="button" class="crs-cat-btn" data-ff="edit" data-id="@(ff.First(x => x.Key == "image").Id)" data-key="image" data-label="@L("image")" data-kind="text" title="Rename this field" aria-label="Rename this field">&#9998;</button> <button type="button" class="crs-cat-btn crs-cat-del" data-ff="delete" data-id="@(ff.First(x => x.Key == "image").Id)" data-key="image" data-label="@L("image")" title="Delete this field" aria-label="Delete this field">&#10005;</button></label>
+                            <input id="cfImage" name="ImageUrl" class="form-control" maxlength="500" placeholder="Paste a link, or choose a file below" />
+                            <input type="file" class="form-control form-control-sm mt-1" accept="image/*"
+                                   data-upload-for="cfImage" data-upload-kind="image"
+                                   data-upload-url="@Url.Action("Upload", "Media")" data-link-url="@Url.Action("ImageFromLink", "Media")" aria-label="Choose image from this device" />
+                            <div class="upload-status small text-muted"></div>
+                        </div>
+
+
+                        <div id="ftCustomFields">
+                            @foreach (var cf in customFields)
+                            {
+                                <div class="mb-3 ff-field" data-ff-key="" data-ff-id="@cf.Id">
+                                    <label class="form-label ff-label-row" for="@("ftCf" + cf.Id)"><span class="ff-label-text">@cf.Label</span> <button type="button" class="crs-cat-btn" data-ff="edit" data-id="@cf.Id" data-key="" data-label="@cf.Label" data-kind="@cf.Kind" title="Rename this field" aria-label="Rename this field">&#9998;</button> <button type="button" class="crs-cat-btn crs-cat-del" data-ff="delete" data-id="@cf.Id" data-key="" data-label="@cf.Label" title="Delete this field" aria-label="Delete this field">&#10005;</button></label>
+                                    @if (cf.Kind == "longtext")
+                                    {
+                                        <textarea id="@("ftCf" + cf.Id)" name="@("cf_" + cf.Id)" data-cf="@cf.Id" class="form-control" rows="3" maxlength="2000"></textarea>
+                                    }
+                                    else
+                                    {
+                                        <input id="@("ftCf" + cf.Id)" name="@("cf_" + cf.Id)" data-cf="@cf.Id" class="form-control" maxlength="300" type="@(cf.Kind == "number" ? "number" : cf.Kind == "date" ? "date" : "text")" step="any" />
+                                    }
+                                </div>
+                            }
+                        </div>
+
+                        <div class="mb-3">
+                            <button type="button" class="btn btn-link px-0" data-ff="add">+ Add field</button>
+
+                            <div id="ffHidden" class="small text-muted">
+                                <span class="ff-chip @(Hide("content") ? "" : "d-none")" data-ff-key="content"><span class="ff-label-text">@L("content")</span> (hidden) <button type="button" class="btn btn-link btn-sm p-0" data-ff="restore" data-key="content">show</button></span>
+                                <span class="ff-chip @(Hide("image") ? "" : "d-none")" data-ff-key="image"><span class="ff-label-text">@L("image")</span> (hidden) <button type="button" class="btn btn-link btn-sm p-0" data-ff="restore" data-key="image">show</button></span>
+                            </div>
+
+                            <div id="ffPanel" class="border rounded p-2 mt-2 d-none">
+                                <div id="ffError" class="alert alert-danger d-none py-1 px-2 small" role="alert"></div>
+                                <p class="mb-2 d-none" id="ffDeleteText"></p>
+                                <div id="ffFormBox">
+                                    <label class="form-label fw-bold" for="ffLabel">Field name</label>
+                                    <input id="ffLabel" class="form-control mb-2" maxlength="80" />
+                                    <div id="ffKindBox">
+                                        <label class="form-label fw-bold" for="ffKind">Type</label>
+                                        <select id="ffKind" class="form-select mb-2">
+                                            <option value="text">Text</option>
+                                            <option value="longtext">Long text</option>
+                                            <option value="number">Number</option>
+                                            <option value="date">Date</option>
+                                            <option value="link">Link</option>
+                                        </select>
+                                    </div>
+                                </div>
+                                <div class="d-flex gap-2">
+                                    <button type="button" class="btn btn-primary btn-sm" id="ffSave">Save</button>
+                                    <button type="button" class="btn btn-outline-secondary btn-sm" id="ffCancel">Cancel</button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="mb-3">
+                            <label class="form-label" for="cfVideo">Video (optional) <span class="text-muted" title="Fixed, cannot be changed">&#128274;</span></label>
+                            <input id="cfVideo" name="VideoUrl" class="form-control" maxlength="500" placeholder="YouTube, Vimeo or .mp4 link, or choose a file below" />
+                            <input type="file" class="form-control form-control-sm mt-1" accept="video/mp4,video/webm,video/quicktime"
+                                   data-upload-for="cfVideo" data-upload-kind="video"
+                                   data-upload-url="@Url.Action("Upload", "Media")" data-link-url="@Url.Action("ImageFromLink", "Media")" aria-label="Choose video from this device" />
+                            <div class="upload-status small text-muted"></div>
+                        </div>
+
+                        <div class="row g-3">
+                            <div class="col-sm-6">
+                                <label class="form-label" for="cfOrder">Display order</label>
+                                <input id="cfOrder" name="DisplayOrder" type="number" class="form-control" value="0" />
+                            </div>
+                            <div class="col-sm-6 d-flex align-items-end">
+                                <div class="form-check">
+                                    <input id="cfPublished" type="checkbox" class="form-check-input" checked />
+                                    <label class="form-check-label" for="cfPublished">Published</label>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                        <button type="submit" class="btn btn-primary" id="cfSave">Save</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <div id="ffUrls" data-scope="home" data-form="contentForm"
+         data-save="@Url.Action("Save", "FormField")"
+         data-delete="@Url.Action("Delete", "FormField")"
+         data-restore="@Url.Action("Restore", "FormField")"></div>
+
+    <div class="modal fade" id="deleteModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">Delete content</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div id="cdError" class="alert alert-danger d-none" role="alert"></div>
+                    <p class="mb-0">Delete <strong id="cdTitle"></strong> permanently? This cannot be undone.</p>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="button" class="btn btn-danger" id="cdConfirm">Delete</button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+<div class="modal fade" id="detailModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <div>
+                    <div class="small fw-bold text-uppercase text-muted" id="dmCat"></div>
+                    <h5 class="modal-title" id="dmTitle"></h5>
+                </div>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <div class="fw-bold mb-2" id="dmMeta"></div>
+                <div id="dmMedia"></div>
+                <div id="dmText" style="white-space:pre-line;overflow-wrap:anywhere"></div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script type="application/json" id="reminderData">@Html.Raw(reminderJson)</script>
+
+@if (isAdmin)
+{
+    <div class="modal fade"
+         id="remModal"
+         tabindex="-1"
+         aria-hidden="true"
+         data-save-url="@Url.Action("Save", "Reminder")"
+         data-delete-url="@Url.Action("Delete", "Reminder")"
+         data-category-url="@Url.Action("AddCategory", "Reminder")"
+         data-rename-url="@Url.Action("RenameCategory", "Reminder")"
+         data-category-delete-url="@Url.Action("DeleteCategory", "Reminder")">
+        <div class="modal-dialog modal-lg modal-dialog-centered">
+            <div class="modal-content">
+                <form id="remForm" novalidate>
+                    @Html.AntiForgeryToken()
+                    <input type="hidden" id="remId" value="0" />
+
+                    <div class="modal-header">
+                        <h5 class="modal-title" id="remModalTitle">Add reminder</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+
+                    <div class="modal-body">
+                        <div id="remError" class="alert alert-danger d-none" role="alert"></div>
+
+                        <div class="mb-3">
+                            <label class="form-label fw-bold" for="remTitle">Title</label>
+                            <input type="text" id="remTitle" class="form-control" maxlength="150" />
+                        </div>
+
+                        <div class="row g-3 mb-3">
+                            <div class="col-md-6">
+                                <label class="form-label fw-bold" for="remAt">Date and time</label>
+                                <input type="datetime-local" id="remAt" class="form-control" />
+                            </div>
+                            <div class="col-md-6">
+                                <label class="form-label fw-bold" for="remCategory">Category</label>
+                                <select id="remCategory" class="form-select">
+                                    <option value="">No category</option>
+                                    @foreach (var c in reminderCats)
+                                    {
+                                        <option value="@c">@c</option>
+                                    }
+                                </select>
+                            </div>
+                        </div>
+
+                        <div class="mb-3">
+                            <label class="form-label fw-bold" for="remRepeat">Repeat</label>
+                            <select id="remRepeat" class="form-select">
+                                <option value="none">Does not repeat</option>
+                                <option value="daily">Every day</option>
+                                <option value="weekly">Every week</option>
+                                <option value="monthly">Every month</option>
+                                <option value="yearly">Every year</option>
+                            </select>
+                        </div>
+
+                        <div class="mb-3">
+                            <label class="form-label fw-bold" for="remDetails">Details</label>
+                            <textarea id="remDetails" class="form-control" rows="5" maxlength="4000"></textarea>
+                        </div>
+
+                        <div class="mb-3">
+                            <label class="form-label fw-bold" for="remImage">Image (optional)</label>
+                            <input type="url" id="remImage" class="form-control" maxlength="500" placeholder="https://... or choose a file below" />
+                            <input type="file" class="form-control form-control-sm mt-1" accept="image/*"
+                                   data-upload-for="remImage" data-upload-kind="image"
+                                   data-upload-url="@Url.Action("Upload", "Media")" data-link-url="@Url.Action("ImageFromLink", "Media")" aria-label="Choose image from this device" />
+                            <div class="upload-status small text-muted"></div>
+                        </div>
+
+                        <div class="mb-0">
+                            <label class="form-label fw-bold" for="remVideo">Video (optional)</label>
+                            <input type="url" id="remVideo" class="form-control" maxlength="500" placeholder="YouTube, Vimeo or .mp4 link, or choose a file below" />
+                            <input type="file" class="form-control form-control-sm mt-1" accept="video/mp4,video/webm,video/quicktime"
+                                   data-upload-for="remVideo" data-upload-kind="video"
+                                   data-upload-url="@Url.Action("Upload", "Media")" data-link-url="@Url.Action("ImageFromLink", "Media")" aria-label="Choose video from this device" />
+                            <div class="upload-status small text-muted"></div>
+                        </div>
+                    </div>
+
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                        <button type="submit" class="btn btn-primary" id="remSave">Save</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal fade" id="remCatModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <form id="remCatForm" novalidate>
+                    @Html.AntiForgeryToken()
+                    <div class="modal-header">
+                        <h5 class="modal-title">Add reminder category</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+                    <div class="modal-body">
+                        <div id="remCatError" class="alert alert-danger d-none" role="alert"></div>
+                        <label class="form-label fw-bold" for="remCatName">Category name</label>
+                        <input type="text" id="remCatName" class="form-control" maxlength="60" />
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                        <button type="submit" class="btn btn-primary">Add</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal fade" id="remCatEditModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <form id="remCatEditForm" novalidate>
+                    @Html.AntiForgeryToken()
+                    <div class="modal-header">
+                        <h5 class="modal-title">Edit reminder category</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+                    <div class="modal-body">
+                        <div id="remCatEditError" class="alert alert-danger d-none" role="alert"></div>
+                        <label class="form-label fw-bold" for="remCatNewName">Category name</label>
+                        <input type="text" id="remCatNewName" class="form-control" maxlength="60" />
+                        <div class="small text-muted mt-2">Deleting a category keeps its reminders; they just have no category.</div>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-outline-danger me-auto" id="remCatDeleteBtn">Delete category</button>
+                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                        <button type="submit" class="btn btn-primary">Save</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal fade" id="bulkDelModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">Delete selected</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div id="bulkDelError" class="alert alert-danger d-none" role="alert"></div>
+                    <p class="mb-0">Delete <strong id="bulkDelCount"></strong> permanently? This cannot be undone.</p>
+                    @Html.AntiForgeryToken()
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="button" class="btn btn-danger" id="bulkDelConfirm">Delete</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal fade" id="remDelModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">Delete reminder</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div id="remDelError" class="alert alert-danger d-none" role="alert"></div>
+                    <p class="mb-0">Delete <strong id="remDelTitle"></strong> permanently? This cannot be undone.</p>
+                    @Html.AntiForgeryToken()
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="button" class="btn btn-danger" id="remDelConfirm">Delete</button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@section Scripts {
+    <script src="~/js/panel-scroll.js" asp-append-version="true"></script>
+    @if (!isReminder)
+    {
+        <script src="~/js/home-search.js" asp-append-version="true"></script>
+    }
+    <script src="~/js/home-calendar.js" asp-append-version="true"></script>
+    <script src="~/js/home-reminder.js" asp-append-version="true"></script>
+    <script src="~/js/home-notify.js" asp-append-version="true"></script>
+    <script src="~/js/home-sort.js" asp-append-version="true"></script>
+    <script src="~/js/home-pdf.js" asp-append-version="true"></script>
+    <script src="~/js/home-cards.js" asp-append-version="true"></script>
+    @if (isAdmin)
+    {
+        <script src="~/js/home-content-modal.js" asp-append-version="true"></script>
+        <script src="~/js/form-fields.js" asp-append-version="true"></script>
+        <script src="~/js/home-select.js" asp-append-version="true"></script>
+        <script src="~/js/home-upload.js" asp-append-version="true"></script>
+    }
+}

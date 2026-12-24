@@ -1,0 +1,773 @@
+﻿@model ASPDOTNET.Models.FeaturePageVm
+@{
+    ViewData["Title"] = "Feature";
+    bool isAdmin = Model.IsAdmin;
+    bool isCourse = Model.Mode == "right";
+
+    // the fields of the "Add content" form of the left box (an Admin can rename, hide and add them)
+    string L(string key) => Model.Fields.FirstOrDefault(x => x.BuiltIn && x.Key == key)?.Label ?? key;
+    bool Hide(string key) => Model.Fields.Any(x => x.BuiltIn && x.Key == key && x.Hidden);
+    var customFields = Model.Fields.Where(x => !x.BuiltIn && !x.Hidden).ToList();
+
+    string openCat = (ViewData["Cat"] as string) ?? "";
+
+    // the categories of the COURSE page are only a list of names here; what is shown under them is this page's own content
+    var groups = Model.RightCategories;
+    string[] palette = { "#2563eb", "#16a34a", "#7c3aed", "#0d9488", "#db2777", "#ea580c", "#4f46e5", "#ca8a04" };
+
+    // a feature with no category, or whose category no longer exists anywhere, is shown under "Other" in the left box
+    bool IsOther(FeatureItem x) => string.IsNullOrWhiteSpace(x.Category) ||
+        (!Model.OwnCategories.Any(c => string.Equals(c.Name, x.Category, StringComparison.OrdinalIgnoreCase)) &&
+         !Model.RightCategories.Any(r => string.Equals(r, x.Category, StringComparison.OrdinalIgnoreCase)));
+    bool hasOther = Model.Mode != "right" && Model.OwnItems.Any(IsOther);
+
+    // the categories the middle box offers: those of the left box, or the names of the right box
+    var sideCats = Model.Mode == "right" ? Model.RightCategories : Model.OwnCategories.Select(c => c.Name).ToList();
+
+    // Makes a typed link usable: adds https:// when it is missing; site paths (/uploads/..) stay as they are.
+    string NormalizeLink(string? url)
+    {
+        url = (url ?? "").Trim().Trim('"', '\'');
+
+        if (url.Length == 0)
+            return "";
+
+        if (url.StartsWith("//"))
+            url = "https:" + url;
+        else if (url.StartsWith("/"))
+            return url;
+        else if (!System.Text.RegularExpressions.Regex.IsMatch(url, @"^[a-zA-Z][a-zA-Z0-9+.\-]*://"))
+            url = "https://" + url;
+
+        return Uri.TryCreate(url, UriKind.Absolute, out var nUri) &&
+               (nUri.Scheme == Uri.UriSchemeHttp || nUri.Scheme == Uri.UriSchemeHttps)
+            ? url
+            : "";
+    }
+
+    // Turns a video link into something the page can show.
+    (string Kind, string Src) VideoInfo(string? url)
+    {
+        string vLink = NormalizeLink(url);
+
+        if (vLink.Length == 0)
+            return ("", "");
+
+        if (vLink.StartsWith("/"))
+        {
+            string vRelExt = System.IO.Path.GetExtension(vLink.Split('?')[0]).ToLowerInvariant();
+            return vRelExt == ".mp4" || vRelExt == ".webm" || vRelExt == ".ogg" || vRelExt == ".mov"
+                ? ("file", vLink)
+                : ("link", vLink);
+        }
+
+        var vUri = new Uri(vLink);
+        string vHost = vUri.Host.ToLowerInvariant();
+        string vPath = vUri.AbsolutePath.Trim('/');
+
+        if (vHost.EndsWith("youtu.be"))
+        {
+            string vShort = vPath.Split('/')[0];
+            vShort = new string(vShort.Where(ch => char.IsLetterOrDigit(ch) || ch == '_' || ch == '-').ToArray());
+            return vShort.Length > 0 ? ("embed", "https://www.youtube.com/embed/" + vShort) : ("link", vUri.AbsoluteUri);
+        }
+
+        if (vHost.EndsWith("youtube.com"))
+        {
+            string vId = "";
+            var vQuery = System.Web.HttpUtility.ParseQueryString(vUri.Query);
+
+            if (!string.IsNullOrEmpty(vQuery["v"]))
+            {
+                vId = vQuery["v"]!;
+            }
+            else
+            {
+                var vSeg = vPath.Split('/');
+
+                if (vSeg.Length >= 2 && (vSeg[0] == "shorts" || vSeg[0] == "embed" || vSeg[0] == "live"))
+                    vId = vSeg[1];
+            }
+
+            vId = new string(vId.Where(ch => char.IsLetterOrDigit(ch) || ch == '_' || ch == '-').ToArray());
+            return vId.Length > 0 ? ("embed", "https://www.youtube.com/embed/" + vId) : ("link", vUri.AbsoluteUri);
+        }
+
+        if (vHost.EndsWith("vimeo.com"))
+        {
+            string vLast = vPath.Split('/').LastOrDefault() ?? "";
+            return vLast.Length > 0 && vLast.All(char.IsDigit)
+                ? ("embed", "https://player.vimeo.com/video/" + vLast)
+                : ("link", vUri.AbsoluteUri);
+        }
+
+        string vExt = System.IO.Path.GetExtension(vPath).ToLowerInvariant();
+
+        if (vExt == ".mp4" || vExt == ".webm" || vExt == ".ogg" || vExt == ".mov")
+            return ("file", vUri.AbsoluteUri);
+
+        return ("link", vUri.AbsoluteUri);
+    }
+}
+
+<link rel="stylesheet" href="~/css/course-content.css" asp-append-version="true" />
+
+<style>
+    a.crs-catname {
+        display: block;
+        text-decoration: none;
+    }
+
+    .ff-label-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+    }
+
+        .ff-label-row .crs-cat-btn {
+            background: transparent;
+            border: 0;
+            padding: 0 4px;
+            line-height: 1;
+            cursor: pointer;
+            color: var(--bs-primary);
+        }
+
+        .ff-label-row .crs-cat-del {
+            color: #dc3545;
+        }
+</style>
+
+<div class="crs-page" id="crsState" data-mode="@Model.Mode" data-open-cat="@openCat">
+    <div class="crs-grid">
+
+        <!-- LEFT: the categories of this page (own list) -->
+        <aside class="home-panel crs-right crs-own">
+            <div class="panel-head">
+                <span>&#9776;</span>
+                <span>Options</span>
+            </div>
+            <div class="panel-body">
+                <div class="crs-catlist">
+                    @foreach (var oc in Model.OwnCategories)
+                    {
+                        <div class="crs-catrow">
+                            @if (!isCourse)
+                            {
+                                <button type="button" class="crs-catname" data-cat-filter="@oc.Name.ToLowerInvariant()" title="Show @oc.Name">@oc.Name</button>
+                            }
+                            else
+                            {
+                                <a class="crs-catname" href="@Url.Action("Index", "Feature", new { src = "own", cat = oc.Name.ToLowerInvariant() })" title="Show @oc.Name">@oc.Name</a>
+                            }
+
+                            @if (isAdmin)
+                            {
+                                <button type="button" class="crs-cat-btn" data-ft-cat="edit" data-name="@oc.Name" title="Rename" aria-label="Rename @oc.Name">&#9998;</button>
+                                <button type="button" class="crs-cat-btn crs-cat-del" data-ft-cat="delete" data-name="@oc.Name" title="Delete" aria-label="Delete @oc.Name">&#10005;</button>
+                            }
+                        </div>
+                    }
+
+                    @if (!Model.OwnCategories.Any())
+                    {
+                        <div class="small text-muted px-1">No category yet.</div>
+                    }
+
+                    @if (isAdmin)
+                    {
+                        <button type="button" class="btn btn-sm btn-primary w-100 mt-2" data-ft-cat="add">+ Add category</button>
+                    }
+                </div>
+            </div>
+        </aside>
+
+        <!-- MIDDLE: the side that was clicked last -->
+        <main class="home-panel middle-panel">
+            <div class="panel-head">
+                <span>&#10022;</span>
+                <span>Feature</span>
+            </div>
+
+            <div class="panel-body">
+                <div class="middle-toolbar">
+                    <input type="search" id="homeSearch" class="home-search" placeholder="Search in Feature" aria-label="Search features" autocomplete="off" />
+
+                    <div class="toolbar-actions">
+                        <button type="button" class="icon-btn icon-pdf" data-home-pdf="list" title="Download PDF of the shown features" aria-label="Download PDF of the shown features">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6M10 9h2" /></svg>
+                        </button>
+
+                        <a href="@Url.Action("Export", "Feature")" class="icon-btn icon-csv" title="Download all features as an Excel (CSV) file" aria-label="Download all features as an Excel (CSV) file">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10M8 10l4 4 4-4M5 19h14" /></svg>
+                        </a>
+
+                        @if (isAdmin)
+                        {
+                            <button type="button" class="icon-btn icon-add" data-home-action="add" title="Add feature" aria-label="Add feature">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+                            </button>
+
+                            <button type="button" class="icon-btn icon-select" data-select-toggle title="Select features to archive" aria-label="Select features to archive">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6l2 2 3-3M4 14l2 2 3-3M12 7h8M12 15h8" /></svg>
+                            </button>
+                        }
+                    </div>
+                </div>
+
+                @if (isAdmin)
+                {
+                    <div class="bulk-bar d-none" id="bulkBar" data-delete-url="@Url.Action("ArchiveMany", "Feature")">
+                        <button type="button" class="rem-chip" id="bulkAll">Select all</button>
+                        <span class="bulk-count" id="bulkCount">0 selected</span>
+                        <button type="button" class="btn btn-danger btn-sm" id="bulkDelete">Archive selected</button>
+                        <button type="button" class="rem-chip" id="bulkCancel">Cancel</button>
+                    </div>
+                }
+
+                @if (sideCats.Any() || hasOther)
+                {
+                    <div class="group-chips" id="groupChips">
+                        <button type="button" class="group-chip active" data-group="">All categories</button>
+
+                        @foreach (var sc in sideCats)
+                        {
+                            <button type="button" class="group-chip" data-group="@sc.ToLowerInvariant()">@sc</button>
+                        }
+
+                        @if (hasOther)
+                        {
+                            <button type="button" class="group-chip" data-group="__other">Other</button>
+                        }
+                    </div>
+                }
+
+                @if (Model.OwnItems.Count > 0)
+                {
+                    int ownArchived = Model.OwnItems.Count(x => x.IsArchived);
+
+                    <div class="group-chips" id="statusChips">
+                        <button type="button" class="group-chip active" data-status="">All</button>
+                        <button type="button" class="group-chip" data-status="upcoming">Upcoming</button>
+                        <button type="button" class="group-chip" data-status="running">Running</button>
+                        <button type="button" class="group-chip" data-status="completed">Completed</button>
+                        @if (isAdmin)
+                        {
+                            <button type="button" class="group-chip" data-status="archived">Archived (@ownArchived)</button>
+                        }
+                    </div>
+                }
+
+                @if (Model.OwnItems.Count > 1)
+                {
+                    <div class="sort-row">
+                        <label for="sortSelect">Sort</label>
+                        <select id="sortSelect" class="form-select form-select-sm">
+                            <option value="default">Default</option>
+                            <option value="newest">Newest first</option>
+                            <option value="oldest">Oldest first</option>
+                            <option value="az">Title A-Z</option>
+                            <option value="za">Title Z-A</option>
+                            <option value="cat">Category A-Z</option>
+                            <option value="rating">Top rated</option>
+                            <option value="rated">Most rated</option>
+                            @if (isAdmin)
+                            {
+                                <option value="draft">Draft first</option>
+                            }
+                        </select>
+                    </div>
+                }
+
+                @if (Model.OwnItems.Any())
+                {
+                    <div class="d-none" id="rateToken" data-rate="@Url.Action("Rate", "Rating")" data-who="@Url.Action("Who", "Rating")" data-admin="@(isAdmin ? "1" : "0")">@Html.AntiForgeryToken()</div>
+
+                    <div class="content-cards" id="contentCards">
+                        @for (int i = 0; i < Model.OwnItems.Count; i++)
+                        {
+                            var f = Model.OwnItems[i];
+                            var initial = string.IsNullOrWhiteSpace(f.Title) ? "?" : f.Title.Trim().Substring(0, 1).ToUpperInvariant();
+                            var fv = VideoInfo(f.VideoUrl);
+                            var fVals = Model.Values.TryGetValue(f.Id, out var fvTmp) ? fvTmp : new Dictionary<int, string>();
+                            var fCustom = customFields.Where(x => fVals.ContainsKey(x.Id)).Select(x => new { x.Label, Value = fVals[x.Id] }).ToList();
+                            string fJson = System.Text.Json.JsonSerializer.Serialize(fVals.ToDictionary(k => k.Key.ToString(), k => k.Value));
+                            string fCat = string.IsNullOrWhiteSpace(f.Category) ? "No category" : f.Category;
+                            var fRate = Model.Ratings.TryGetValue(f.Id, out var frTmp) ? frTmp : new ASPDOTNET.Models.RatingInfo();
+
+                            <article class="content-card" data-id="@f.Id" data-rate-scope="feature" data-rating-avg="@fRate.Average.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)" data-rating-n="@fRate.Count" data-rating-mine="@fRate.Mine" data-group="@(hasOther && IsOther(f) ? "__other" : (f.Category ?? "").Trim().ToLowerInvariant())" data-status="@((f.Status ?? "").ToLowerInvariant())" data-archived="@(f.IsArchived ? "1" : "0")" data-draft="@(f.IsPublished ? "0" : "1")">
+                                <div class="cc-media" style="background:@palette[i % palette.Length]">
+                                    <span class="cc-initial">@initial</span>
+
+                                    @if (!string.IsNullOrWhiteSpace(f.ImageUrl))
+                                    {
+                                        <img src="@NormalizeLink(f.ImageUrl)" alt="@f.Title" loading="lazy" />
+                                    }
+
+                                    @if (fv.Kind != "")
+                                    {
+                                        <button type="button" class="cc-play pdf-hide" data-video-kind="@fv.Kind" data-video-src="@fv.Src" title="Play video" aria-label="Play video">&#9654;</button>
+                                    }
+
+                                    @if (isAdmin && f.IsArchived)
+                                    {
+                                        <span class="cc-draft">Archived</span>
+                                    }
+                                    else if (isAdmin && !f.IsPublished)
+                                    {
+                                        <span class="cc-draft">Draft</span>
+                                    }
+
+                                    @if (!string.IsNullOrWhiteSpace(f.Status))
+                                    {
+                                        <span class="cc-status st-@f.Status.ToLowerInvariant()">@(char.ToUpperInvariant(f.Status[0]) + f.Status.Substring(1))</span>
+                                    }
+                                </div>
+
+                                <div class="cc-body">
+                                    <div class="cc-cat">@fCat</div>
+                                    <h3 class="cc-title">@f.Title</h3>
+                                    <div class="cc-date">@f.CreatedAt.ToLocalTime().ToString("dd MMM yyyy")</div>
+
+                                    @if (fCustom.Count > 0)
+                                    {
+                                        <div class="cc-info">
+                                            @foreach (var ci in fCustom)
+                                            {
+                                                <div><i>@ci.Label</i> @ci.Value</div>
+                                            }
+                                        </div>
+                                    }
+
+                                    @if (!Hide("content"))
+                                    {
+                                        <p class="cc-desc">@f.Description</p>
+                                    }
+
+                                    <div class="d-none" data-detail-rows>
+                                        <div data-k="@L("title")">@f.Title</div>
+                                        <div data-k="Category">@fCat</div>
+                                        @if (!string.IsNullOrWhiteSpace(f.Status))
+                                        {
+                                            <div data-k="Status">@(char.ToUpperInvariant(f.Status[0]) + f.Status.Substring(1))</div>
+                                        }
+                                        <div data-k="Added on">@f.CreatedAt.ToLocalTime().ToString("dd MMM yyyy")</div>
+                                        @if (fRate.Count > 0)
+                                        {
+                                            <div data-k="Rating">@fRate.Average.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) of 5 (@fRate.Count)</div>
+                                        }
+                                        @foreach (var ci in fCustom)
+                                        {
+                                            <div data-k="@ci.Label">@ci.Value</div>
+                                        }
+                                        @if (!Hide("content") && !string.IsNullOrWhiteSpace(f.Description))
+                                        {
+                                            <div data-k="@L("content")">@f.Description</div>
+                                        }
+                                    </div>
+
+                                    @if (fv.Kind != "")
+                                    {
+                                        <div class="cc-video" data-video-url="@fv.Src"></div>
+                                    }
+
+                                    <div class="cc-actions">
+                                        <button type="button" class="icon-btn icon-view sm" data-card-view title="View" aria-label="View details">
+                                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 15a3 3 0 100-6 3 3 0 000 6z" /></svg>
+                                        </button>
+
+                                        <button type="button" class="icon-btn icon-pdf sm" data-home-pdf="card" title="Download PDF" aria-label="Download PDF of @f.Title">
+                                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6M10 9h2" /></svg>
+                                        </button>
+
+                                        @if (isAdmin)
+                                        {
+                                            <button type="button" class="icon-btn icon-edit sm" data-home-action="edit" data-id="@f.Id" data-title="@f.Title" data-content="@f.Description" data-image="@f.ImageUrl" data-video="@f.VideoUrl" data-status-value="@f.Status" data-fields="@fJson" data-order="@f.DisplayOrder" data-group="@f.Category" data-published="@(f.IsPublished ? "true" : "false")" title="Edit" aria-label="Edit @f.Title">
+                                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9a2.8 2.8 0 00-4-4L4 16v4zM14 6l4 4" /></svg>
+                                            </button>
+
+                                            <button type="button" class="icon-btn icon-dup sm" data-home-action="duplicate" data-id="@f.Id" data-title="@f.Title" data-content="@f.Description" data-image="@f.ImageUrl" data-video="@f.VideoUrl" data-status-value="@f.Status" data-fields="@fJson" data-order="@f.DisplayOrder" data-group="@f.Category" data-published="@(f.IsPublished ? "true" : "false")" title="Duplicate" aria-label="Duplicate @f.Title">
+                                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 9h10v10H9zM5 15V5h10" /></svg>
+                                            </button>
+
+                                            @if (!f.IsArchived)
+                                            {
+                                                <button type="button" class="icon-btn icon-archive sm" data-home-action="archive" data-id="@f.Id" title="Archive (hide, can be restored)" aria-label="Archive @f.Title">
+                                                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16v3H4zM6 10v9h12v-9M10 14h4" /></svg>
+                                                </button>
+                                            }
+                                            else
+                                            {
+                                                <button type="button" class="icon-btn icon-restore sm" data-home-action="restore" data-id="@f.Id" title="Restore" aria-label="Restore @f.Title">
+                                                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 108-8M4 4v5h5" /></svg>
+                                                </button>
+
+                                                <button type="button" class="icon-btn icon-delete sm" data-home-action="delete" data-id="@f.Id" data-title="@f.Title" title="Delete forever" aria-label="Delete @f.Title forever">
+                                                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" /></svg>
+                                                </button>
+                                            }
+                                        }
+                                    </div>
+                                </div>
+                            </article>
+                        }
+                    </div>
+
+                    <div class="search-empty d-none" id="searchEmpty">No matching feature.</div>
+                }
+                else
+                {
+                    <div class="empty-content">
+                        <div class="empty-icon">&#10022;</div>
+                        <h3>Feature</h3>
+                        <p>@(isCourse ? "No content has been added to this category yet." : "No feature has been added yet.")@(isAdmin ? (isCourse ? " Use the + button to add content." : " Add a category on the left, then use the + button.") : "")</p>
+                    </div>
+                }
+            </div>
+        </main>
+
+        <!-- RIGHT: the categories of the COURSE page (they appear by themselves) -->
+        <aside class="home-panel crs-right">
+            <div class="panel-head">
+                <span>&#9638;</span>
+                <span>Category</span>
+            </div>
+            <div class="panel-body">
+                <div class="crs-catlist">
+                    @foreach (var g in groups)
+                    {
+                        <div class="crs-catrow">
+                            @if (isCourse)
+                            {
+                                <button type="button" class="crs-catname" data-cat-filter="@g.ToLowerInvariant()" title="Show @g">@g</button>
+                            }
+                            else
+                            {
+                                <a class="crs-catname" href="@Url.Action("Index", "Feature", new { src = "right", cat = g.ToLowerInvariant() })" title="Show @g">@g</a>
+                            }
+                        </div>
+                    }
+
+                    @if (!groups.Any())
+                    {
+                        <div class="small text-muted px-1">No category yet. Add one on the COURSE page.</div>
+                    }
+                </div>
+            </div>
+        </aside>
+    </div>
+</div>
+
+<div class="modal fade" id="detailModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <div>
+                    <div class="small fw-bold text-uppercase text-muted" id="dmCat"></div>
+                    <h5 class="modal-title" id="dmTitle"></h5>
+                </div>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <div class="fw-bold mb-2" id="dmMeta"></div>
+                <div id="dmMedia"></div>
+                <div id="dmDetail"></div>
+                <div id="dmText" style="white-space:pre-line;overflow-wrap:anywhere"></div>
+            </div>
+        </div>
+    </div>
+</div>
+
+
+@if (isAdmin)
+{
+    <div class="modal fade" id="ftModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+            <div class="modal-content">
+                <form id="ftForm" novalidate>
+                    @Html.AntiForgeryToken()
+                    <input type="hidden" id="ftId" name="id" value="0" />
+
+                    <div class="modal-header">
+                        <h5 class="modal-title" id="ftModalTitle">Add content</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+
+                    <div class="modal-body">
+                        <div id="ftError" class="alert alert-danger d-none" role="alert"></div>
+
+                        <div class="mb-3">
+                            <label class="form-label" for="ftCategory">@(isCourse ? "Category" : "Category (choose one you created with Add category)")</label>
+                            <select id="ftCategory" name="category" class="form-select">
+                                @if (!isCourse)
+                                {
+                                    <option value="">No category</option>
+                                }
+                                @foreach (var sc in sideCats)
+                                {
+                                    <option value="@sc">@sc</option>
+                                }
+                            </select>
+                        </div>
+
+                        <div class="mb-3 ff-field" data-ff-key="title">
+                            <label class="form-label ff-label-row" for="ftTitle"><span class="ff-label-text">@L("title")</span> <button type="button" class="crs-cat-btn" data-ff="edit" data-id="@(Model.Fields.First(x => x.Key == "title").Id)" data-key="title" data-label="@L("title")" data-kind="text" title="Rename this field" aria-label="Rename this field">&#9998;</button></label>
+                            <input id="ftTitle" name="title" class="form-control" maxlength="120" />
+                        </div>
+
+                        <div class="mb-3 ff-field @(Hide("content") ? "ff-hidden" : "")" data-ff-key="content">
+                            <label class="form-label ff-label-row" for="ftContent">
+                                <span class="ff-label-text">@L("content")</span> <button type="button" class="crs-cat-btn" data-ff="edit" data-id="@(Model.Fields.First(x => x.Key == "content").Id)" data-key="content" data-label="@L("content")" data-kind="text" title="Rename this field" aria-label="Rename this field">&#9998;</button>
+                                <button type="button" class="crs-cat-btn crs-cat-del" data-ff="delete" data-id="@(Model.Fields.First(x => x.Key == "content").Id)" data-key="content" data-label="@L("content")" title="Delete this field" aria-label="Delete this field">&#10005;</button>
+                            </label>
+                            <textarea id="ftContent" name="content" class="form-control" rows="6" maxlength="2000"></textarea>
+                        </div>
+
+                        <div class="mb-3 ff-field @(Hide("image") ? "ff-hidden" : "")" data-ff-key="image">
+                            <label class="form-label ff-label-row" for="ftImage">
+                                <span class="ff-label-text">@L("image")</span> (optional) <button type="button" class="crs-cat-btn" data-ff="edit" data-id="@(Model.Fields.First(x => x.Key == "image").Id)" data-key="image" data-label="@L("image")" data-kind="text" title="Rename this field" aria-label="Rename this field">&#9998;</button>
+                                <button type="button" class="crs-cat-btn crs-cat-del" data-ff="delete" data-id="@(Model.Fields.First(x => x.Key == "image").Id)" data-key="image" data-label="@L("image")" title="Delete this field" aria-label="Delete this field">&#10005;</button>
+                            </label>
+                            <input id="ftImage" name="imageUrl" class="form-control" maxlength="500" placeholder="Paste a link, or choose a file below" />
+                            <input type="file" class="form-control form-control-sm mt-1" accept="image/*"
+                                   data-upload-for="ftImage" data-upload-kind="image"
+                                   data-upload-url="@Url.Action("Upload", "Media")" data-link-url="@Url.Action("ImageFromLink", "Media")" aria-label="Choose an image file" />
+                            <div class="upload-status small text-muted"></div>
+                        </div>
+
+                        <div id="ftCustomFields">
+                            @foreach (var cf in customFields)
+                            {
+                                <div class="mb-3 ff-field" data-ff-key="" data-ff-id="@cf.Id">
+                                    <label class="form-label ff-label-row" for="@("ftCf" + cf.Id)">
+                                        <span class="ff-label-text">@cf.Label</span> <button type="button" class="crs-cat-btn" data-ff="edit" data-id="@cf.Id" data-key="" data-label="@cf.Label" data-kind="@cf.Kind" title="Rename this field" aria-label="Rename this field">&#9998;</button>
+                                        <button type="button" class="crs-cat-btn crs-cat-del" data-ff="delete" data-id="@cf.Id" data-key="" data-label="@cf.Label" title="Delete this field" aria-label="Delete this field">&#10005;</button>
+                                    </label>
+                                    @if (cf.Kind == "longtext")
+                                    {
+                                        <textarea id="@("ftCf" + cf.Id)" name="@("cf_" + cf.Id)" data-cf="@cf.Id" class="form-control" rows="3" maxlength="2000"></textarea>
+                                    }
+                                    else
+                                    {
+                                        <input id="@("ftCf" + cf.Id)" name="@("cf_" + cf.Id)" data-cf="@cf.Id" class="form-control" maxlength="300" type="@(cf.Kind == "number" ? "number" : cf.Kind == "date" ? "date" : "text")" step="any" />
+                                    }
+                                </div>
+                            }
+                        </div>
+
+                        <div class="mb-3">
+                            <button type="button" class="btn btn-link px-0" data-ff="add">+ Add field</button>
+
+                            <div id="ffHidden" class="small text-muted">
+                                <span class="ff-chip @(Hide("content") ? "" : " d-none")" data-ff-key="content"><span class="ff-label-text">@L("content")</span> (hidden) <button type="button" class="btn btn-link btn-sm p-0" data-ff="restore" data-key="content">show</button></span>
+                                <span class="ff-chip @(Hide("image") ? "" : " d-none")" data-ff-key="image"><span class="ff-label-text">@L("image")</span> (hidden) <button type="button" class="btn btn-link btn-sm p-0" data-ff="restore" data-key="image">show</button></span>
+                            </div>
+
+                            <div id="ffPanel" class="border rounded p-2 mt-2 d-none">
+                                <div id="ffError" class="alert alert-danger d-none py-1 px-2 small" role="alert"></div>
+                                <p class="mb-2 d-none" id="ffDeleteText"></p>
+                                <div id="ffFormBox">
+                                    <label class="form-label fw-bold" for="ffLabel">Field name</label>
+                                    <input id="ffLabel" class="form-control mb-2" maxlength="80" />
+                                    <div id="ffKindBox">
+                                        <label class="form-label fw-bold" for="ffKind">Type</label>
+                                        <select id="ffKind" class="form-select mb-2">
+                                            <option value="text">Text</option>
+                                            <option value="longtext">Long text</option>
+                                            <option value="number">Number</option>
+                                            <option value="date">Date</option>
+                                            <option value="link">Link</option>
+                                        </select>
+                                    </div>
+                                </div>
+                                <div class="d-flex gap-2">
+                                    <button type="button" class="btn btn-primary btn-sm" id="ffSave">Save</button>
+                                    <button type="button" class="btn btn-outline-secondary btn-sm" id="ffCancel">Cancel</button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="mb-3">
+                            <label class="form-label" for="ftVideo">Video (optional) <span class="text-muted" title="Fixed, cannot be changed">&#128274;</span></label>
+                            <input id="ftVideo" name="videoUrl" class="form-control" maxlength="500" placeholder="YouTube, Vimeo or .mp4 link, or choose a file below" />
+                            <input type="file" class="form-control form-control-sm mt-1" accept="video/mp4,video/webm,video/quicktime"
+                                   data-upload-for="ftVideo" data-upload-kind="video"
+                                   data-upload-url="@Url.Action("Upload", "Media")" data-link-url="@Url.Action("ImageFromLink", "Media")" aria-label="Choose a video file" />
+                            <div class="upload-status small text-muted"></div>
+                        </div>
+
+                        <div class="mb-3">
+                            <label class="form-label" for="ftStatus">Status</label>
+                            <select id="ftStatus" name="status" class="form-select">
+                                <option value="">No status</option>
+                                <option value="upcoming">Upcoming</option>
+                                <option value="running">Running</option>
+                                <option value="completed">Completed</option>
+                            </select>
+                        </div>
+
+                        <div class="row g-3">
+                            <div class="col-sm-6">
+                                <label class="form-label" for="ftOrder">Display order</label>
+                                <input id="ftOrder" name="displayOrder" type="number" class="form-control" value="0" />
+                            </div>
+                            <div class="col-sm-6 d-flex align-items-end">
+                                <div class="form-check">
+                                    <input id="ftPublished" type="checkbox" class="form-check-input" checked />
+                                    <label class="form-check-label" for="ftPublished">Published</label>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                        <button type="submit" class="btn btn-primary" id="ftSave">Save</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <div id="ffUrls" data-scope="feature" data-form="ftForm"
+         data-save="@Url.Action("Save", "FormField")"
+         data-delete="@Url.Action("Delete", "FormField")"
+         data-restore="@Url.Action("Restore", "FormField")"></div>
+
+    <div class="modal fade" id="ftDelModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">Delete feature forever</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div id="ftDelError" class="alert alert-danger d-none" role="alert"></div>
+                    <p class="mb-0">Delete <strong id="ftDelTitle"></strong> permanently? This cannot be undone.</p>
+                    @Html.AntiForgeryToken()
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="button" class="btn btn-danger" id="ftDelConfirm">Delete</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal fade" id="bulkDelModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">Archive selected</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div id="bulkDelError" class="alert alert-danger d-none" role="alert"></div>
+                    <p class="mb-0">Archive <strong id="bulkDelCount"></strong>? They are hidden from visitors and can be restored later.</p>
+                    @Html.AntiForgeryToken()
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="button" class="btn btn-warning" id="bulkDelConfirm">Archive</button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@if (isAdmin)
+{
+    <div id="ftUrls"
+         data-save="@Url.Action("Save", "Feature")"
+         data-delete="@Url.Action("Delete", "Feature")"
+         data-archive="@Url.Action("Archive", "Feature")"
+         data-restore="@Url.Action("Restore", "Feature")"
+         data-add-cat="@Url.Action("AddCategory", "Feature")"
+         data-rename-cat="@Url.Action("RenameCategory", "Feature")"
+         data-delete-cat="@Url.Action("DeleteCategory", "Feature")"></div>
+
+    <div class="modal fade" id="ftCatAddModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <form id="ftCatAddForm" novalidate>
+                    @Html.AntiForgeryToken()
+                    <div class="modal-header">
+                        <h5 class="modal-title">Add category</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+                    <div class="modal-body">
+                        <div id="ftCatAddError" class="alert alert-danger d-none" role="alert"></div>
+                        <label class="form-label fw-bold" for="ftCatAddName">Category name</label>
+                        <input type="text" id="ftCatAddName" class="form-control" maxlength="60" />
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                        <button type="submit" class="btn btn-primary">Add</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal fade" id="ftCatEditModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <form id="ftCatEditForm" novalidate>
+                    @Html.AntiForgeryToken()
+                    <div class="modal-header">
+                        <h5 class="modal-title">Edit category</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+                    <div class="modal-body">
+                        <div id="ftCatEditError" class="alert alert-danger d-none" role="alert"></div>
+                        <label class="form-label fw-bold" for="ftCatEditName">Category name</label>
+                        <input type="text" id="ftCatEditName" class="form-control" maxlength="60" />
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                        <button type="submit" class="btn btn-primary">Save</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal fade" id="ftCatDelModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">Delete category</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div id="ftCatDelError" class="alert alert-danger d-none" role="alert"></div>
+                    <p class="mb-0">Delete category <strong id="ftCatDelName"></strong>? A category that a feature still uses cannot be deleted.</p>
+                    @Html.AntiForgeryToken()
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="button" class="btn btn-danger" id="ftCatDelConfirm">Delete</button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@section Scripts {
+    <script src="~/js/panel-scroll.js" asp-append-version="true"></script>
+    <script src="~/js/home-search.js" asp-append-version="true"></script>
+    <script src="~/js/home-sort.js" asp-append-version="true"></script>
+    <script src="~/js/home-pdf.js" asp-append-version="true"></script>
+    <script src="~/js/card-detail.js" asp-append-version="true"></script>
+    <script src="~/js/home-cards.js" asp-append-version="true"></script>
+    <script src="~/js/course-filter.js" asp-append-version="true"></script>
+    @if (isAdmin)
+    {
+        <script src="~/js/home-select.js" asp-append-version="true"></script>
+        <script src="~/js/home-upload.js" asp-append-version="true"></script>
+        <script src="~/js/feature-page.js" asp-append-version="true"></script>
+        <script src="~/js/form-fields.js" asp-append-version="true"></script>
+    }
+    <script src="~/js/feature-cats.js" asp-append-version="true"></script>
+    <script src="~/js/rating.js" asp-append-version="true"></script>
+}

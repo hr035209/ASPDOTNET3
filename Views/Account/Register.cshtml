@@ -1,0 +1,311 @@
+﻿@model ASPDOTNET.Models.RegisterViewModel
+
+@{
+    ViewData["Title"] = "Register";
+    ViewData["HideNav"] = true;
+}
+
+<style>
+    .auth-input-wrapper {
+        position: relative;
+    }
+
+        .auth-input-wrapper .form-control {
+            padding-right: 48px;
+        }
+
+    .visibility-toggle {
+        position: absolute;
+        top: 50%;
+        right: 12px;
+        transform: translateY(-50%);
+        border: none;
+        background: transparent;
+        color: #64748b;
+        cursor: pointer;
+        padding: 5px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        z-index: 5;
+    }
+
+        .visibility-toggle:hover {
+            color: #2563eb;
+        }
+
+        .visibility-toggle svg {
+            width: 21px;
+            height: 21px;
+        }
+
+    .auth-input-wrapper .form-control.is-masked {
+        filter: blur(5px);
+    }
+</style>
+
+<div class="auth-card">
+
+    <h2>Create Account</h2>
+
+    <p class="auth-subtitle">
+        Join ASPDOTNET and start your learning journey.
+    </p>
+
+    <form asp-controller="Account" asp-action="Register" method="post">
+
+        @Html.AntiForgeryToken()
+
+        <div asp-validation-summary="ModelOnly" class="text-danger mb-3"></div>
+
+        <!-- Full Name -->
+        <div class="mb-3">
+
+            <label asp-for="FullName" class="form-label">Full Name</label>
+
+            <div class="auth-input-wrapper">
+
+                <input asp-for="FullName"
+                       class="form-control"
+                       placeholder="Enter your full name"
+                       autocomplete="name" />
+
+                <button type="button"
+                        class="visibility-toggle"
+                        data-toggle-visibility
+                        data-target="FullName"
+                        data-mode="text"
+                        aria-label="Hide Full Name"
+                        title="Hide Full Name">
+
+                    <svg viewBox="0 0 24 24" fill="none"
+                         stroke="currentColor" stroke-width="2"
+                         stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z" />
+                        <circle cx="12" cy="12" r="3" />
+                    </svg>
+
+                </button>
+
+            </div>
+
+            <span asp-validation-for="FullName" class="text-danger small"></span>
+
+        </div>
+
+        <!-- Email -->
+        <div class="mb-3">
+
+            <label asp-for="Email" class="form-label">Email Address</label>
+
+            <div class="auth-input-wrapper">
+
+                <input asp-for="Email"
+                       class="form-control"
+                       type="email"
+                       placeholder="name@example.com"
+                       autocomplete="email" />
+
+                <button type="button"
+                        class="visibility-toggle"
+                        data-toggle-visibility
+                        data-target="Email"
+                        data-mode="text"
+                        aria-label="Hide Email"
+                        title="Hide Email">
+
+                    <svg viewBox="0 0 24 24" fill="none"
+                         stroke="currentColor" stroke-width="2"
+                         stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z" />
+                        <circle cx="12" cy="12" r="3" />
+                    </svg>
+
+                </button>
+
+            </div>
+
+            <span asp-validation-for="Email" class="text-danger small"></span>
+
+        </div>
+
+        <!-- Account Type -->
+        <div class="mb-3">
+
+            <label asp-for="Role" class="form-label">Account Type</label>
+
+            <select asp-for="Role" class="form-select">
+                <option value="Student">Student</option>
+                <option value="Teacher">Teacher</option>
+            </select>
+
+            <span asp-validation-for="Role" class="text-danger small"></span>
+
+        </div>
+
+        <!-- Password -->
+        <div class="mb-3">
+
+            <label asp-for="Password" class="form-label">Password</label>
+
+            <div class="auth-input-wrapper">
+
+                <input asp-for="Password"
+                       class="form-control"
+                       type="password"
+                       placeholder="Minimum 8 characters"
+                       autocomplete="new-password" />
+
+                <button type="button"
+                        class="visibility-toggle"
+                        data-toggle-visibility
+                        data-target="Password"
+                        data-mode="password"
+                        aria-label="Show Password"
+                        title="Show Password">
+
+                    <svg viewBox="0 0 24 24" fill="none"
+                         stroke="currentColor" stroke-width="2"
+                         stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z" />
+                        <circle cx="12" cy="12" r="3" />
+                    </svg>
+
+                </button>
+
+            </div>
+
+            <span asp-validation-for="Password" class="text-danger small"></span>
+
+        </div>
+
+        <!-- Confirm Password -->
+        <div class="mb-4">
+
+            <label asp-for="ConfirmPassword" class="form-label">
+                Confirm Password
+            </label>
+
+            <div class="auth-input-wrapper">
+
+                <input asp-for="ConfirmPassword"
+                       class="form-control"
+                       type="password"
+                       placeholder="Enter password again"
+                       autocomplete="new-password" />
+
+                <button type="button"
+                        class="visibility-toggle"
+                        data-toggle-visibility
+                        data-target="ConfirmPassword"
+                        data-mode="password"
+                        aria-label="Show Confirm Password"
+                        title="Show Confirm Password">
+
+                    <svg viewBox="0 0 24 24" fill="none"
+                         stroke="currentColor" stroke-width="2"
+                         stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z" />
+                        <circle cx="12" cy="12" r="3" />
+                    </svg>
+
+                </button>
+
+            </div>
+
+            <span asp-validation-for="ConfirmPassword" class="text-danger small"></span>
+
+        </div>
+
+        <button type="submit" class="btn btn-primary w-100">
+            Create Account
+        </button>
+
+    </form>
+
+    <p class="text-center small mt-4 mb-0">
+        Already have an account?
+        <a asp-controller="Account" asp-action="Login">Sign In</a>
+    </p>
+
+</div>
+
+@section Scripts {
+
+    <partial name="_ValidationScriptsPartial" />
+
+    <script>
+
+        document.querySelectorAll("[data-toggle-visibility]").forEach(button => {
+
+            button.addEventListener("click", (event) => {
+
+                const toggle = event.currentTarget;
+
+                if (!(toggle instanceof HTMLButtonElement)) {
+                    return;
+                }
+
+                const targetId = toggle.getAttribute("data-target");
+
+                if (!targetId) {
+                    return;
+                }
+
+                const mode = toggle.getAttribute("data-mode");
+                const input = document.getElementById(targetId);
+
+                if (!(input instanceof HTMLInputElement)) {
+                    return;
+                }
+
+                const eyeIcon = `
+                                    <svg viewBox="0 0 24 24" fill="none"
+                                         stroke="currentColor" stroke-width="2"
+                                         stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z"/>
+                                        <circle cx="12" cy="12" r="3"/>
+                                    </svg>`;
+
+                const eyeOffIcon = `
+                                    <svg viewBox="0 0 24 24" fill="none"
+                                         stroke="currentColor" stroke-width="2"
+                                         stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M3 3l18 18"/>
+                                        <path d="M10.6 10.6a2 2 0 0 0 2.8 2.8"/>
+                                        <path d="M9.9 5.2A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a14 14 0 0 1-3.1 3.9"/>
+                                        <path d="M6.2 6.2C3.5 8 2 12 2 12s3.6 7 10 7c1.2 0 2.3-.2 3.3-.6"/>
+                                    </svg>`;
+
+                let isVisible;
+
+                if (mode === "password") {
+
+                    isVisible = input.type === "password";
+                    input.type = isVisible ? "text" : "password";
+
+                } else {
+
+                    isVisible = !input.classList.contains("is-masked");
+                    input.classList.toggle("is-masked", isVisible);
+
+                }
+
+                toggle.innerHTML = isVisible ? eyeOffIcon : eyeIcon;
+
+                const fieldName =
+                    targetId === "FullName" ? "Full Name" :
+                        targetId === "ConfirmPassword" ? "Confirm Password" :
+                            targetId;
+
+                const action = isVisible ? "Hide" : "Show";
+
+                toggle.setAttribute("aria-label", action + " " + fieldName);
+                toggle.setAttribute("title", action + " " + fieldName);
+
+            });
+
+        });
+
+    </script>
+}
